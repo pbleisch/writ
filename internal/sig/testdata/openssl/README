@@ -1,0 +1,17 @@
+Public keys and signatures made by OpenSSL, to check that writ reads the same
+keys, fingerprints and signatures as another implementation.
+
+One directory per OpenSSL version (3.6.4 and 4.1.0). In each, for ml-dsa-65
+and slh-dsa-sha2-128s:
+
+  <alg>.spki.der        the public key, as SubjectPublicKeyInfo DER
+  <alg>.writ-act.sig    a signature of ../message with context writ-act@v1
+  fingerprints          "<alg> <hex>": SHA-256 of the SPKI DER
+
+They were made with these commands; the private keys were not kept.
+
+  openssl genpkey -algorithm ML-DSA-65 -out key.pem        (or SLH-DSA-SHA2-128s)
+  openssl pkey -in key.pem -pubout -outform DER -out <alg>.spki.der
+  openssl pkey -in key.pem -pubout -outform DER | shasum -a 256
+  openssl pkeyutl -sign -rawin -inkey key.pem -in message \
+      -pkeyopt context-string:writ-act@v1 -out <alg>.writ-act.sig

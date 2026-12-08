@@ -1,0 +1,49 @@
+NIST ACVP known-answer vectors for writ's two signature algorithms.
+
+Source: https://github.com/usnistgov/ACVP-Server
+Commit: c719d09ba78c58c8a2083f0967c23fafb2e088bc
+Each upstream file is gen-val/json-files/<directory>/internalProjection.json.
+The upstream sets are tens of megabytes, so only one test group per file is
+kept: writ's parameter set, the external (FIPS "pure") interface, which
+carries a context string.
+
+ML-DSA-65-sigGen.json.gz
+  upstream: ML-DSA-sigGen-FIPS204-tr1/internalProjection.json
+  sha256:   b2dc5c6a0659c5550385be95a711fbf324e42707dfc9dd7e048c0c322ad5421e
+  group:    tgId 5: ML-DSA-65, keyFormat seed, deterministic, external, pure
+  kept:     tcId, pk, seed, message, context, signature
+
+ML-DSA-65-sigVer.json.gz
+  upstream: ML-DSA-sigVer-FIPS204/internalProjection.json
+  sha256:   4854f7925098fab1a5d934ad9d18c7173588257fded326749977630d5fe9173a
+  group:    tgId 3: ML-DSA-65, external, pure
+  kept:     tcId, pk, message, context, signature, testPassed, reason
+
+SLH-DSA-SHA2-128s-sigGen.json.gz
+  upstream: SLH-DSA-sigGen-FIPS205/internalProjection.json
+  sha256:   88ebee9d9aa95a38cd4ecf6c0bb63668782c3af9a931acbcd6364f86e6693347
+  group:    tgId 19: SLH-DSA-SHA2-128s, deterministic, external, pure
+  kept:     tcId, pk, sk, message, context, signature
+
+SLH-DSA-SHA2-128s-sigVer.json.gz
+  upstream: SLH-DSA-sigVer-FIPS205/internalProjection.json
+  sha256:   fc63f0985992bad1e68d24a74b3eec2b82199b4a94b06ba7195b61c44ec092d0
+  group:    tgId 19: SLH-DSA-SHA2-128s, external, pure
+  kept:     tcId, pk, message, context, signature, testPassed, reason
+
+The ML-DSA sigGen group comes from the -tr1 revision because it is the one
+that gives the private key as a seed, the only form crypto/mldsa reads.
+
+Each extract keeps the upstream file's top-level fields and its one group's
+fields, and drops the per-test fields writ does not use. It was made with jq
+and compressed with gzip -9n:
+
+  sigGen: { vsId, algorithm, mode, revision, isSample, testGroups: [
+            .testGroups[] | select(.tgId == TG) | (del(.tests) + { tests: [
+              .tests[] | { tcId, pk } + (if .seed then { seed } else { sk } end)
+                       + { message, context, signature } ] }) ] }
+
+  sigVer: { vsId, algorithm, mode, revision, isSample, testGroups: [
+            .testGroups[] | select(.tgId == TG) | (del(.tests) + { tests: [
+              .tests[] | { tcId, pk, message, context, signature,
+                           testPassed, reason } ] }) ] }
