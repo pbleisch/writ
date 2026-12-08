@@ -22,6 +22,9 @@ ROLES
   holds.
   Readers: every other clone and agent. They run status, why, hash, check
   and verify, and nothing else.
+  Keys: the person or the operator makes every key with writ keygen and
+  lists it on the signer list. Never an agent: you never make, convert, move
+  or list a key.
   A refused write is final. Never retry it from another clone, a worktree or
   a copy, or with other keys. Report the refusal to the person.
 
@@ -125,20 +128,30 @@ EXIT CODES
       removes an act, a rewind, a file the gate's witness lists that the tip
       lacks or changed, words not in their source, a tool's act read without
       --rules, every pin left out by the rules, a record a retired key's
-      record set names that the ledger lacks; for verify, any record left
-      out), or a write found it so. Stop and report it to the person,
+      record set names that the ledger lacks, a signature envelope that is
+      malformed or names an algorithm this writ does not know, a record writ
+      0.1 wrote; for verify, any record left out), or a write found it so. Stop and report it to the person,
       with the problem lines writ printed; trust no standing from this
       ledger. Do not set anything aside, delete, rewrite or force-push to
       make it pass: the person decides, and only their recovery key can set
       aside a broken or forged file.
   5   a write refused (outside the writer clone, an entry whose kind binds
       nothing, nothing in force to release, an act its signer rules would
-      leave out or signed by a key its signer list retires, an act not on
-      the forge), or hash on an entry that binds
+      leave out or signed by a key its signer list retires, a writer key that
+      cannot sign, an act not on the forge), or hash on an entry that binds
       nothing. Final: report it. Only an act not on the forge has a next
       step: run writ sync in the writer clone.
-  2   error: bad usage, or writ could not read what it needed. Fix the
-      command or the input and run again.
+  2   error: bad usage, or writ could not read what it needed: a missing or
+      unreadable file, a signer list writ refuses (an OpenSSH line, an
+      unknown algorithm, an unretired key of a retired-only algorithm, an
+      unclear retirement), a pinned binder that is missing or misbehaves, a
+      gate's witness that is missing or malformed. Fix the command and run
+      again; the inputs that are not yours to fix go to the person.
+  An OpenSSH key or an OpenSSH signer list (an ssh-ed25519 line, a key
+  from ssh-keygen) is from writ 0.1, which this writ does not read. Do not
+  retry, convert it, or look for another key: tell the person, because the
+  writer must be re-made with a key from writ keygen and the signer list
+  rewritten, which are theirs to do.
   Any other code: no result. Treat it as a fail, never a pass.
 
 IDS
@@ -156,8 +169,8 @@ NEVER
   - Push to the writ branch, or force-push anything, other than through writ.
   - Edit a signer list, signer rules, a retired key's record set, a key or a
     writer clone's configuration from a task.
-  - Run writ keygen. Keys are made by the person or operator, never by an
-    agent.
+  - Run writ keygen, or make, convert or copy a key any other way. Keys are
+    made by the person or operator, never by an agent.
   - Record words the person did not say, or an act they have not made.
   - Set anything aside without the person's own words for it, or run writ
     recover.
