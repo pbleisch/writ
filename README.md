@@ -649,7 +649,9 @@ writ can move a ledger from one signature algorithm, A, to another, B: for
 example off ML-DSA-65 if it is weakened, or a recovery key off
 SLH-DSA-SHA2-128s. It is the key retirement above, done for every key of A,
 with no record rewritten and no approval lost. Each algorithm's status is in
-[docs/cryptography.md](docs/cryptography.md).
+[docs/cryptography.md](docs/cryptography.md). `TestAlgorithmChangeRunbook`, in
+`internal/cli/algchange_test.go`, runs these steps in this order, in both
+directions between the two algorithms writ knows.
 
 0. **writ learns B.** If writ does not know B, a writ release adds it. Both
    ML-DSA-65 and SLH-DSA-SHA2-128s are known, so a move between them starts at

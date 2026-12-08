@@ -1131,6 +1131,13 @@ retirement:
 - `retire-key` lists nothing from a tip that fails verification, and writ
   v0.1.0 refuses a 0.2 signer list (exit 2), retired lines or none.
 
+`algchange_test.go` runs the README's "Changing signature type" end to end,
+a writer moving from ML-DSA-65 to SLH-DSA-SHA2-128s and the recovery key
+moving back: every old approval still counts after the move, an act the old
+key signs later is left out, a list that still holds an unretired key of a
+retired-only algorithm is refused, and a bad file signed with the old key is
+set aside with the recovery key.
+
 `format_test.go` holds writ to the cut-over to its own signatures: a record
 writ 0.1 wrote is a problem, named as writ 0.1's, and an OpenSSH key is
 refused by name by `init`, `recover`, `retire-key` and a writer configured
