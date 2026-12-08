@@ -82,6 +82,14 @@ Key retirement (whoever keeps the gate's signer list):
             verifies: the record set a signer-list line names with
             writ-retired="<file>", so the key counts only for those
 
+Keys (the person's or the operator's, never an agent's):
+  keygen    --alg <algorithm> --out <file>
+            writes a private key, mode 0600, and <file>.pub, and prints its
+            fingerprint and a signer-list line; --alg: ml-dsa-65 for a
+            writer, slh-dsa-sha2-128s for a recovery key. Never replaces a file
+  keygen    --public <private key>
+            prints the key's public key line again
+
 Binders (what computes an entry's binding hash; the ledger pins one):
   binder test [--binder <name>@<version>] [--at <commit>] [--vectors <dir>]
   binder corpus describe | list <git-dir> <commit>
@@ -145,6 +153,7 @@ func Run(args []string, stdout, stderr io.Writer) int {
 		"why":        app.why,
 		"hash":       app.hash,
 		"retire-key": app.retireKey,
+		"keygen":     app.keygen,
 		"agent":      app.agent,
 		"binder":     app.binder,
 		"help":       func([]string) error { _, _ = fmt.Fprint(stdout, usage); return nil },
