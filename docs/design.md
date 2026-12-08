@@ -147,9 +147,13 @@ writer like an act:
     "at": "2026-12-07T14:00:00Z",
     "binder": "corpus@1",
     "recorded_by": "trusted-agent",
-    "v": 1
+    "v": 2
   },
-  "sig": "-----BEGIN SSH SIGNATURE-----\n...\n-----END SSH SIGNATURE-----\n"
+  "sig": {
+    "alg": "ml-dsa-65",
+    "key": "sha256:<64 hex: the signing key's fingerprint>",
+    "value": "<base64 signature>"
+  }
 }
 ```
 
@@ -258,11 +262,15 @@ One act per file, `acts/<year>/<id>.json`, on the orphan branch `writ`:
     "kind": "grant",
     "recorded_by": "trusted-agent",
     "source": "chat:2026-12-07-step-one-approval",
-    "v": 2,
+    "v": 3,
     "verb": "approve",
     "words": "yes, approve step 1 as written"
   },
-  "sig": "-----BEGIN SSH SIGNATURE-----\n...\n-----END SSH SIGNATURE-----\n"
+  "sig": {
+    "alg": "ml-dsa-65",
+    "key": "sha256:<64 hex: the signing key's fingerprint>",
+    "value": "<base64 signature>"
+  }
 }
 ```
 
@@ -274,13 +282,13 @@ One act per file, `acts/<year>/<id>.json`, on the orphan branch `writ`:
 - A reader names an entry's state in the words of the verb its grant was made
   with: approved and edited since approval, or ratified and edited since
   ratification. An entry no act names reads not granted.
-- Version 1 acts, written before binders, are still read and never written:
-  they have no `verb` and record `"norm": 1` in place of a binder, which reads
-  as `corpus@1`. A version 1 grant reads granted, and edited since grant. Its
-  signed bytes are unchanged, so every signature made on one still verifies.
+- The act is version 3, the version writ 0.2 writes and the only one it
+  reads. Versions 1 and 2, signed by writ 0.1 with SSH signatures, are
+  problems (exit 4), named as writ 0.1's.
 - The signed bytes are the act in canonical JSON: keys sorted, no whitespace,
-  RFC 8785 string escaping. The signature is `ssh-keygen -Y sign -n writ-act@v1`
-  over those bytes, so it survives any merge, reorder or shallow fetch.
+  RFC 8785 string escaping. The signature is over those bytes, under the
+  namespace `writ-act@v1` (see "Signing"), so it survives any merge, reorder
+  or shallow fetch.
 - The id is the SHA-256 of the same bytes, so a file names its own content.
 - The file's rendering is fixed. A reader refuses any file that is not exactly
   what writ would write for its act and signature, at exactly its own path.
@@ -288,6 +296,109 @@ One act per file, `acts/<year>/<id>.json`, on the orphan branch `writ`:
   its key must be listed under. Every act a person makes carries `words` and
   `source`. A tool's act carries `tool`, `result`, `report` and `source` in
   their place (see "Several vouchers").
+
+## Signing
+
+writ signs every record itself, in process, and verifies each signature
+before it commits anything. Nothing outside the binary signs: no
+`ssh-keygen`, no agent socket.
+
+### The envelope
+
+Every act, pin and set-aside carries one signature, in writ's envelope:
+
+```json
+"sig": {"alg": "ml-dsa-65", "key": "sha256:<64 hex>", "value": "<base64>"}
+```
+
+- `alg` is the signing key's algorithm, by writ's name for it.
+- `key` is the key's fingerprint: SHA-256 over its X.509
+  SubjectPublicKeyInfo (SPKI) DER.
+- `value` is the signature, in standard padded base64, of exactly the
+  algorithm's signature size.
+
+The envelope names the key rather than carrying it. The signer list holds the
+keys, so a reader checks a signature only against a key the list names for
+the record's principal, and an ML-DSA-65 key would add 2.6 KB of base64 to
+every record. A reader without a signer list checks a record's form and id,
+not its signature.
+
+An envelope with a key missing or one writ does not know, an algorithm writ
+does not know, or a value of the wrong size is a problem (exit 4). So is a
+`sig` that is a string, as writ 0.1 wrote it, which the reader names as writ
+0.1's.
+
+### Namespaces
+
+A signature is made under a namespace, which is the FIPS 204 or FIPS 205
+context string: `writ-act@v1` for acts, pins and own set-asides, and
+`writ-recover@v1` for recovery set-asides. A signature made under one never
+verifies under the other, so no act can stand for a recovery record. The
+signer list's `namespaces="..."` option limits which a key may sign under.
+
+### Algorithms and their status
+
+writ's code holds a table of the algorithms it knows, with each one's OID,
+key and signature sizes, and status:
+
+| Algorithm | Standard | Used for | Status |
+|---|---|---|---|
+| `ml-dsa-65` | FIPS 204 | writers' keys | current |
+| `slh-dsa-sha2-128s` | FIPS 205 | recovery keys | current |
+
+- `current`: its keys sign and verify.
+- `retired-only`: its signatures count only for a retired key's record set.
+  writ refuses to sign with it, to make keys of it, and to read a signer list
+  that holds an unretired key of it (exit 2).
+
+A status is changed by a writ release, not by a gate's configuration: the
+release is reviewed once, and every gate that takes it agrees. Verification
+never consults the status, so a retired-only algorithm's retired keys keep
+their records counting.
+
+Writers' keys are ML-DSA-65, a lattice scheme that is fast and small enough to
+sign every act. Recovery keys are SLH-DSA-SHA2-128s, a hash-based scheme whose
+signatures are larger and slower, which rests only on the hash function: the
+key that has the most power and signs least takes the most conservative
+assumption. [cryptography.md](cryptography.md) lists every use of
+cryptography in writ and keeps this table in step with the code.
+
+### Keys
+
+A private key file is unencrypted PKCS#8 in PEM, mode 0600: ML-DSA-65 in RFC
+9881's seed-only form, SLH-DSA-SHA2-128s as RFC 9909 gives it. These are the
+files OpenSSL 3.5 and later write (for ML-DSA, with
+`-provparam ml-dsa.output_formats=seed-only`). A public key file, `<key>.pub`,
+is one line, the algorithm and the base64 of the key's SPKI DER, which is the
+key text a signer list takes. `writ keygen --alg <alg> --out <file>` writes
+both, and is the person's or the operator's command, never an agent's.
+
+### One signature per record
+
+A record carries one signature, by one key of one algorithm. Moving off an
+algorithm does not need two: it is a key retirement, which freezes the old
+key's records by their content-addressed paths, so they keep counting even
+after the old algorithm is broken, and nothing it signs later counts. That
+rests only on SHA-256, not on the algorithm being left.
+
+### Changing algorithm
+
+To move a ledger from algorithm A to B: every reader is upgraded to a writ
+that knows B; each principal gets a B key; each A key is retired with `writ
+retire-key` and its B key listed; each writer is re-made on B; and, if A is to
+go entirely, a writ release marks A retired-only, which gates take only after
+every A key on their list is retired. The README's "Changing signature type"
+gives the steps with their commands.
+
+### The signer seam
+
+Signing goes through one interface in `internal/sig`: a signer gives its
+public key and signs a message under a namespace, and writ verifies what it
+returns before using it. The file signer, a key file read into writ's memory,
+is the only signer today. An external signer protocol, `writ-signer-<name>`
+answering `describe` and `sign <namespace>` as a binder answers its protocol,
+is the seam for keys held in hardware, the Apple Secure Enclave first. It is
+not in this version.
 
 ## The fold
 
@@ -366,8 +477,51 @@ someone deletes and seeds again from a rewound tip.
 
 Not closed by this version: an agent running as the same operating-system user
 as the writer that deliberately reads the writer's key file can still sign.
-Running agents as another user or in a sandbox, or keeping the signing key on
-a hardware token that needs a touch, closes that.
+Running agents as another user or in a sandbox closes that. Keeping the key in
+hardware that needs the person's presence would close it too; a classical
+security key is no answer once its algorithm is broken, so the post-quantum
+answer is an ML-DSA-65 signer in the Apple Secure Enclave, behind the signer
+seam (see "Signing"), which is not in this version.
+
+### An algorithm break
+
+A second adversary can forge signatures under a key whose private half it
+does not hold: a quantum computer, or a classical advance against an
+algorithm. Every listed public key is exposed, on every gate's signer list,
+so a break of one algorithm lets the forger sign as every listed key of it,
+at any later date.
+
+With that, a forger can make new records that verify: a grant the person
+never made, a release that ends every grant on an entry, a tool's clean
+result, a pin, a record dated far ahead that stops every writer, and, if the
+recovery key's algorithm is broken, a recovery set-aside that puts released
+grants back in force or ends genuine ones.
+
+What still holds:
+
+- **The fence.** The forge's push allowlist stops a forger who cannot push.
+  It rests on git's SSH authentication, which is classical, so it is a
+  separate exposure to watch.
+- **No record can change.** `verify` refuses a history that edits or removes
+  a file, `sync` refuses such a forge commit, and a record lives at its own
+  SHA-256 path. Forgeries must be new files.
+- **A retired key counts only for its record set.** Whatever time a forgery
+  claims, its path is new, so it is left out at the gate and is a problem for
+  `verify`. This rests only on SHA-256, and is what makes moving off a broken
+  algorithm safe; it does nothing for keys still current.
+- **`verify --sources`** finds a forged person's act whose words are not in
+  the capture its source names, if the captures are kept apart.
+- **`verify --since`, the writer's reflog and the forge's push log** show
+  when each record landed, so bad ones can be set aside afterwards.
+
+Signatures are the only line where the fence is not: when the forge or a
+deploy key is compromised or the protection is off, when a copy of the
+ledger is read away from the forge (as "Rebuild from the files" does), and
+for long-lived evidence of who decided what. Two consequences shape the
+design. writ must move a ledger between any two algorithms, repeatedly, and
+the move is rehearsed before it is needed ("Changing algorithm"). And the most
+conservative assumption goes where a key has the most power and signs least:
+the recovery key.
 
 ## Several vouchers
 
@@ -531,10 +685,10 @@ field the provenance rule exists to protect. A tool's act carries instead:
     "result": "clean: 0 findings at HIGH or above",
     "source": "ci:scans/9f3c2e1.json",
     "tool": "trivy 0.58.1",
-    "v": 2,
+    "v": 3,
     "verb": "ratify"
   },
-  "sig": "..."
+  "sig": {"alg": "ml-dsa-65", "key": "sha256:<64 hex>", "value": "..."}
 }
 ```
 
@@ -566,9 +720,9 @@ acts take `--result`, `--report <file>` (writ records the file's SHA-256) and
 version changes, run `writ init` again with the new one: init adopts its clone
 and rewrites the configuration.
 
-The record format stays version 2; a tool act is told apart by its keys. A
-writ from before tool acts refuses one as malformed, so an old gate fails
-closed rather than counting it.
+A tool act is the same record version as a person's; it is told apart by its
+keys. A writ from before tool acts refuses one as malformed, so an old gate
+gives no result rather than counting it.
 
 ### Several writers
 
@@ -609,10 +763,14 @@ hold conflicting bytes is restored by the procedure below.
     "source": "incident:2026-12-08-forged-act",
     "target": "acts/2026/dc6c73210a52715c10b765b8b923c5f9228adf09336f31db02b1d539fa99f539.json",
     "target_sha256": "sha256:<64 hex: the SHA-256 of the target file's bytes>",
-    "v": 1,
+    "v": 2,
     "words": "this act was forged with the worker's key; Alex never approved 0003"
   },
-  "sig": "-----BEGIN SSH SIGNATURE-----\n...\n-----END SSH SIGNATURE-----\n"
+  "sig": {
+    "alg": "slh-dsa-sha2-128s",
+    "key": "sha256:<64 hex: the recovery key's fingerprint>",
+    "value": "<base64 signature>"
+  }
 }
 ```
 
@@ -641,21 +799,23 @@ stamps it from its clock.
   line names that namespace explicitly, as an exact name and not a pattern:
 
   ```text
-  trusted-agent   namespaces="writ-act@v1"     ssh-ed25519 AAAA...K1
-  ledger-recovery namespaces="writ-recover@v1" ssh-ed25519 AAAA...KR
+  trusted-agent   namespaces="writ-act@v1"     ml-dsa-65         MIIHsjALBglg...K1
+  ledger-recovery namespaces="writ-recover@v1" slh-dsa-sha2-128s MDAwCwYJYIZI...KR
   ```
 
-  A line with no `namespaces=` option, which means any namespace to
-  ssh-keygen, does not qualify, so no key listed before set-asides existed
-  gains the power, and a careless edit of the list grants less rather than
-  more. Its target may be any file on the tip but a counted pin, which would
+  A line with no `namespaces=` option, which lists a key for any namespace,
+  does not qualify, so a writer's key listed plainly never gains the power,
+  and a careless edit of the list grants less rather than more. Its target may be any file on the tip but a counted pin, which would
   change how every entry is hashed, or a counted set-aside, which is never
   undone: a broken or forged file, a stray file, another signer's act, a
   release (which restores the grants it ended), or a set-aside that is itself
   a problem. Whether the owner's writer may also clear problem files is a
   setting of the signer list, not of writ: listing the owner's key with both
   namespaces by name gives it the power, which is faster and weaker. The
-  recommended default is a separate key kept off the trusted agent's machine.
+  recommended default is a separate key kept off the trusted agent's machine,
+  of SLH-DSA-SHA2-128s: the key with the most power, which signs least, rests
+  on the most conservative assumption writ has, the security of a hash
+  function.
 
 ### What a reader checks
 
@@ -727,13 +887,11 @@ run `writ recover`.
 
 ### Compatibility
 
-Acts and pins stay byte for byte as they are. writ 0.1.0 gives no result (exit
-4) on a ledger holding a set-aside, never a pass: `asides/` is not part of the
-ledger it knows. So every reader is upgraded before the first set-aside is
-written. A gate already stopped by a bad file loses nothing by that; a healthy
-gate would be stopped by an owner's set-aside. A signer list with a recovery
-line is read unchanged by writ 0.1.0 and by ssh-keygen. `status --json` keeps
-its schema name and gains the `set_aside` list and `ledger.asides`.
+A set-aside is version 2, signed in writ's envelope; version 1, signed by
+writ 0.1 with an SSH signature, is not read. writ 0.1.0 gives no result (exit
+4) on a 0.2 ledger, set-asides or none, never a pass, because it reads none
+of its records. `status --json` keeps its schema name and has the `set_aside`
+list and `ledger.asides`.
 
 ## Retiring a key
 
@@ -750,9 +908,10 @@ mechanism M3 of the ledger recovery design.
 
 The cut cannot be a date. An act's `at` is its signer's own claim: a holder of
 the old key can date an act inside any window, and the writer's stamping
-cannot stop a key it does not hold. ssh-keygen's `valid-before` is checked at
-verification time, not signing time, so an expired key would fail every past
-signature, and writ refuses the option anyway. So the cut is a set of records:
+cannot stop a key it does not hold. An expiry date on the key, such as
+ssh-keygen's `valid-before`, is checked at verification time, not signing
+time, so an expired key would fail every past signature; writ's signer list
+has no such option. So the cut is a set of records:
 the paths of every record the key signed, listed at a ledger tip the gate has
 verified. A record's path is the hash of its content, so no record made later,
 whatever time it claims, is in the set.
@@ -760,11 +919,11 @@ whatever time it claims, is in the set.
 ### The signer list
 
 ```text
-trusted-agent ssh-ed25519 AAAA...K2
-trusted-agent writ-retired="trusted-agent-k1.records" ssh-ed25519 AAAA...K1
+trusted-agent                                    ml-dsa-65 MIIHsjALBglg...K2
+trusted-agent retired="trusted-agent-k1.records" ml-dsa-65 MIIHsjALBglg...K1
 ```
 
-`writ-retired="<file>"` names the record set, a file in the signer list's own
+`retired="<file>"` names the record set, a file in the signer list's own
 directory (a relative path, no `..`). It is one ledger path per line, sorted,
 after `#` comment lines that name the key and the tip it was listed at; blank
 lines and comments are ignored, and a path listed twice or one that is not a
@@ -774,11 +933,7 @@ another that limits it. A list that breaks any of this, or names a set that is
 missing, is an error (exit 2), never read as something looser. The option
 keeps `namespaces=` beside it, so a retired recovery key keeps its namespace.
 
-ssh-keygen refuses the option ("bad options: unknown key option"), so a list
-with a retired line is writ's dialect of allowed-signers, no longer plain
-ssh-keygen. That costs nothing here: readers verify signatures in-process, and
-the writer uses ssh-keygen only to sign. The other way, the old key off the
-list and its records in a file named by a new reader flag, would be as safe (a
+The other way, the old key off the list and its records in a file named by a new reader flag, would be as safe (a
 gate that forgot the flag gives no result) but adds a flag to every reader
 command; the option keeps the whole key story in the one file that is already
 the root of trust. The record set lives with the gate's configuration, never on
@@ -817,7 +972,8 @@ before anything is sorted out, so a record already set aside is listed too; it
 counts for nothing either way. `--out` writes a file that must not exist yet;
 without it the set goes to stdout. It prints the signer-list line, or lines,
 that retire the key with that file: the same principals and namespaces, with
-`writ-retired` added.
+`retired` added. `--key` takes the key's public key file or its private key
+file.
 
 A writer reads with its own signer list, so one whose list retires its key
 refuses every act it would sign (exit 5: the act would not count), and `writ
@@ -825,8 +981,8 @@ init` refuses a retired key.
 
 ### Rotation and compromise
 
-1. Make the new key and re-make the writer with it (`writ init` on the same
-   clone), with a new deploy key.
+1. Make the new key (`writ keygen`) and re-make the writer with it (`writ
+   init` on the same clone), with a new deploy key.
 2. At a tip the gate has verified, list the old key's records with `writ
    retire-key` into a file beside the signer list.
 3. In the signer list: the new key under the same principal, the old key's
@@ -840,17 +996,17 @@ each and the forge's push log, never by `at`, and set aside each bad one with
 the recovery key. Setting aside a thief's release restores the grants it
 ended; setting aside a thief's grant ends it. If the set was frozen at a tip
 that already held a thief's records, those are set aside the same way. The
-recovery key and tools' keys retire the same way.
+recovery key and tools' keys retire the same way, and so does every key of
+an algorithm writ stops trusting; see "Signing", "Changing algorithm".
 
 One signer list per deployment keeps this whole: a gate whose list was not
 updated still counts the old key fully.
 
 ### Compatibility
 
-Acts, pins and set-asides are unchanged. writ 0.1.0, and any reader that does
-not know the option, refuses a signer list with a retired line (exit 2), never
-counting the retired key in full, so every gate is upgraded before a rotation
-that uses it. `status` now heads its list of left-out records "left out by the
+Every writ 0.2 reads `retired=`. writ 0.1.0 refuses any 0.2 signer list (exit
+2), retired lines or none, because its keys are not OpenSSH keys, so no gate
+left on 0.1 counts a retired key in full. `status` now heads its list of left-out records "left out by the
 signer list or rules", since a retired key's later records are left out with
 or without rules.
 
@@ -958,7 +1114,7 @@ by number:
 - The owner's key cannot sign a recovery record: the writer refuses it, and
   one pushed past the writer is a problem.
 - A set-aside naming other bytes than the file holds is a problem.
-- writ 0.1.0 gives exit 4, never 0, on a ledger holding a set-aside.
+- writ v0.1.0 gives exit 4, never 0, on a 0.2 ledger.
 - A set-aside never silences the file witness: a witnessed file that changed
   fails the gate even once it is set aside.
 
@@ -973,7 +1129,19 @@ retirement:
 - A ledger missing a record the set names, from a rewind or a set naming a
   file never there, is a problem at the gate.
 - `retire-key` lists nothing from a tip that fails verification, and writ
-  0.1.0 refuses a signer list that retires a key (exit 2).
+  v0.1.0 refuses a 0.2 signer list (exit 2), retired lines or none.
+
+`algchange_test.go` runs the README's "Changing signature type" end to end,
+a writer moving from ML-DSA-65 to SLH-DSA-SHA2-128s and the recovery key
+moving back: every old approval still counts after the move, an act the old
+key signs later is left out, a list that still holds an unretired key of a
+retired-only algorithm is refused, and a bad file signed with the old key is
+set aside with the recovery key.
+
+`format_test.go` holds writ to the cut-over to its own signatures: a record
+writ 0.1 wrote is a problem, named as writ 0.1's, and an OpenSSH key is
+refused by name by `init`, `recover`, `retire-key` and a writer configured
+with one.
 
 `restore_test.go` walks through the restore procedure with the commands the
 README documents, one test per case: a branch the forge lost and one it
@@ -987,7 +1155,8 @@ writer clone's tip, after its old witness refuses a stale one.
 
 ## Not in this version
 
-Migrating a kept ledger, the forge's branch protection, key generation and
-storage, and the tooling that keeps captures of the person's words
-for `--sources`. Checks
+Migrating a kept ledger or a writ 0.1 ledger (a 0.1 ledger is reset; see the
+README, "Moving from 0.1"), the forge's branch protection, an external signer
+for keys held in hardware, and the tooling that keeps captures of the
+person's words for `--sources`. Checks
 2 and 4's capture half need those and are set up where writ is deployed.
