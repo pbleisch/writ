@@ -1,6 +1,8 @@
 Public keys and signatures made by OpenSSL, to check that writ reads the same
 keys, fingerprints and signatures as another implementation.
 
+keys/ holds private key files made by OpenSSL 3.6.4; see keys/README.
+
 One directory per OpenSSL version (3.6.4 and 4.1.0). In each, for ml-dsa-65
 and slh-dsa-sha2-128s:
 

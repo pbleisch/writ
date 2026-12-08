@@ -1,0 +1,28 @@
+Private key files made by OpenSSL 3.6.4, to check that writ reads and writes
+the same key files as another implementation. They are test keys, made for
+these tests only; they sign nothing else.
+
+  <alg>.pem                         the private key file writ reads
+  <alg>.spki.der                    its public key, as SubjectPublicKeyInfo DER
+  <alg>.writ-act.sig                a signature of ../message with context writ-act@v1
+  fingerprints                      "<alg> <hex>": SHA-256 of the SPKI DER
+  ml-dsa-65.both.pem                ml-dsa-65.pem in OpenSSL's default form,
+                                    seed and expanded key, which writ refuses
+  slh-dsa-sha2-128s.encrypted.pem   slh-dsa-sha2-128s.pem encrypted, which
+                                    writ refuses
+
+They were made with these commands, run in this directory:
+
+  openssl genpkey -algorithm ML-DSA-65 -out ml-dsa-65.both.pem
+  openssl pkey -in ml-dsa-65.both.pem \
+      -provparam ml-dsa.output_formats=seed-only -out ml-dsa-65.pem
+  openssl genpkey -algorithm SLH-DSA-SHA2-128s -out slh-dsa-sha2-128s.pem
+  openssl pkey -in slh-dsa-sha2-128s.pem -aes256 -passout pass:writ \
+      -out slh-dsa-sha2-128s.encrypted.pem
+
+and, for each <alg> of ml-dsa-65 and slh-dsa-sha2-128s:
+
+  openssl pkey -in <alg>.pem -pubout -outform DER -out <alg>.spki.der
+  echo "<alg> $(openssl pkey -in <alg>.pem -pubout -outform DER | shasum -a 256 | cut -d' ' -f1)" >> fingerprints
+  openssl pkeyutl -sign -rawin -inkey <alg>.pem -in ../message \
+      -pkeyopt context-string:writ-act@v1 -out <alg>.writ-act.sig
