@@ -1,6 +1,6 @@
 module github.com/pbleisch/writ
 
-go 1.26.0
+go 1.27.0
 
 require (
 	github.com/goccy/go-yaml v1.19.2
