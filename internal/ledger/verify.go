@@ -86,33 +86,63 @@ func Witness(r gitx.Repo, since, tip string) ([]Problem, error) {
 	return onlyAdds(r, full, tip)
 }
 
-// Words checks each act against the source it cites, in an export of
+// Sourced is a record that cites a source: an act, or a set-aside.
+type Sourced struct {
+	Path   string
+	Source string
+	// Words are a person's words; a tool's record carries Report, the digest
+	// of the file its source names, in their place.
+	Words  string
+	Tool   bool
+	Report string
+}
+
+// SourcedActs lists acts for Words.
+func SourcedActs(recs []act.Record) []Sourced {
+	out := make([]Sourced, len(recs))
+	for i, r := range recs {
+		a := r.Act
+		out[i] = Sourced{Path: a.Path(), Source: a.Source, Words: a.Words, Tool: a.IsTool(), Report: a.Report}
+	}
+	return out
+}
+
+// SourcedAsides lists set-asides for Words.
+func SourcedAsides(recs []act.AsideRecord) []Sourced {
+	out := make([]Sourced, len(recs))
+	for i, r := range recs {
+		a := r.Aside
+		out[i] = Sourced{Path: a.Path(), Source: a.Source, Words: a.Words, Tool: a.IsTool(), Report: a.Report}
+	}
+	return out
+}
+
+// Words checks each record against the source it cites, in an export of
 // captures. A source "scheme:path" is the file <dir>/scheme/path, and one
 // with no scheme is <dir>/path. A person's words must appear in it verbatim up
 // to whitespace: runs of spaces and line breaks match each other, because a
 // captured answer may be wrapped. A tool's source is its report, and must hash
-// to the digest the act recorded.
-func Words(dir string, recs []act.Record) []Problem {
+// to the digest the record carries.
+func Words(dir string, recs []Sourced) []Problem {
 	var problems []Problem
-	for _, rec := range recs {
-		a := rec.Act
-		file, err := sourceFile(dir, a.Source)
+	for _, r := range recs {
+		file, err := sourceFile(dir, r.Source)
 		if err != nil {
-			problems = append(problems, Problem{Path: a.Path(), Detail: err.Error()})
+			problems = append(problems, Problem{Path: r.Path, Detail: err.Error()})
 			continue
 		}
 		data, err := os.ReadFile(file)
 		if err != nil {
-			problems = append(problems, Problem{Path: a.Path(), Detail: fmt.Sprintf("source %s has no capture in %s", a.Source, dir)})
+			problems = append(problems, Problem{Path: r.Path, Detail: fmt.Sprintf("source %s has no capture in %s", r.Source, dir)})
 			continue
 		}
 		switch {
-		case a.IsTool():
-			if got := Digest(data); got != a.Report {
-				problems = append(problems, Problem{Path: a.Path(), Detail: fmt.Sprintf("source %s hashes to %s, not its report %s", a.Source, got, a.Report)})
+		case r.Tool:
+			if got := Digest(data); got != r.Report {
+				problems = append(problems, Problem{Path: r.Path, Detail: fmt.Sprintf("source %s hashes to %s, not its report %s", r.Source, got, r.Report)})
 			}
-		case !strings.Contains(squash(string(data)), squash(a.Words)):
-			problems = append(problems, Problem{Path: a.Path(), Detail: fmt.Sprintf("its words do not appear in source %s", a.Source)})
+		case !strings.Contains(squash(string(data)), squash(r.Words)):
+			problems = append(problems, Problem{Path: r.Path, Detail: fmt.Sprintf("its words do not appear in source %s", r.Source)})
 		}
 	}
 	return problems

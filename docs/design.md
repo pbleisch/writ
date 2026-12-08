@@ -298,8 +298,13 @@ its content produces now. A hash in the set counts only together with the
 binder that computed it. Reverting an edit restores standing without a new act.
 A granted entry the binder no longer holds keeps standing and is shown absent.
 The writer stamps each act strictly after every act already on the ledger, so
-one writer's acts fold in the order it recorded them. A reader folds only the
-acts it counts (see "Several vouchers").
+one writer's acts fold in the order it recorded them. It refuses to stamp more
+than a day past its own clock, naming the act that dates the ledger that far
+ahead: one act dated far in the future, whether by a wrong clock or planted,
+would otherwise carry every later act with it, and past 9999-12-31T23:59:59Z
+out of the format. A reader folds only the acts it counts (see "Several
+vouchers"), and never an act set aside (see "Setting aside"), which dates
+nothing either.
 
 ## Trust
 
@@ -317,6 +322,47 @@ still contained: a value the ledger has held is never unreachable (kept
 decision 0054), kept by the reader rather than by a git setting. writ refuses
 to record outside the writer clone, which is a guard rail; the branch
 protection is the fence.
+
+A recovery key, kept off the writer's machine, is the one key that can set
+aside a file the owner's key did not make or cannot vouch for; see "Setting
+aside". A key that leaked or was rotated out is retired on the signer list,
+which keeps its past records counting and nothing it signs after; see
+"Retiring a key".
+
+### A gate's file witness
+
+`check` and `status` read the files at the ledger's tip, and `verify` reads its
+history only as far as the clone has it. So a tip forced back past a release,
+or a branch rewritten without one, brings back the grant the release ended and
+passes. `verify --since` catches it, but needs the old tip in the clone, which
+a gate that fetches at depth 1 never has.
+
+A file witness needs only the tip. `--witness <file>` on `check`, `status` and
+`verify` names a file holding one `<blob> <path>` line, sorted by path, for
+every file of the last tip the gate accepted. A tip that lacks any listed path,
+or holds another blob at one, fails verification (exit 4). New files never
+trip it: acts are only ever added, so the files a gate accepted stay as long
+as the ledger does. Because it checks the set of files, which is what standing
+depends on, it also accepts a branch rebuilt from a verified tip's files, which
+a commit witness cannot.
+
+Two safeguards keep it from failing open:
+
+- A witness that is missing, unreadable, empty or malformed is an error
+  (exit 2), never a fresh start. `verify --seed-witness <file>` is the only way
+  to start one: it writes only when the ledger verifies and refuses a file that
+  exists, so starting over means removing the old witness first, on purpose.
+- `verify --witness <file> --update-witness` rewrites the witness only from a
+  tip that verified and held every file it listed, so the new witness holds
+  everything the old one did.
+
+The witness is the gate's own state, like its signer list. It is stored where
+only the gate writes it, and updated only by a job a pull request cannot
+change, such as a run on the protected branch after a merge; a
+pull-request-triggered job reads it and never writes it. It does not cover
+records added after the gate last updated it (a rewind can still drop those
+from the forge until a writer clone's next sync restores them), nor a witness
+someone deletes and seeds again from a rewound tip.
 
 Not closed by this version: an agent running as the same operating-system user
 as the writer that deliberately reads the writer's key file can still sign.
@@ -538,6 +584,347 @@ rules does, and refuses to record onto one that fails it. So once a tool
 records, a person's writer needs the rules too (`writ init --rules`): read
 strictly, the tool's acts fail the ledger.
 
+## Setting aside
+
+One bad file anywhere on the branch, malformed, broken or forged, makes every
+`check` give no result for every entry and every writer refuse to record. The
+ways back that rewrite history are poor: deleting the file fails `verify` for
+good, because the history now removes an act; force-pushing to before it
+needs the forge's protection lifted, erases the event, and is undone by the
+next `writ sync` of a writer clone that fetched the bad tip; deleting the
+branch loses every approval. A set-aside repairs the ledger by appending a
+signed record instead. This is mechanisms M1 and M2 of the ledger recovery
+design; key retirement (M3) is "Retiring a key", and a branch whose paths
+hold conflicting bytes is restored by the procedure below.
+
+### The record
+
+```json
+{
+  "aside": {
+    "at": "2026-12-08T09:00:00Z",
+    "authority": "recovery",
+    "by": "Alex",
+    "recorded_by": "ledger-recovery",
+    "source": "incident:2026-12-08-forged-act",
+    "target": "acts/2026/dc6c73210a52715c10b765b8b923c5f9228adf09336f31db02b1d539fa99f539.json",
+    "target_sha256": "sha256:<64 hex: the SHA-256 of the target file's bytes>",
+    "v": 1,
+    "words": "this act was forged with the worker's key; Alex never approved 0003"
+  },
+  "sig": "-----BEGIN SSH SIGNATURE-----\n...\n-----END SSH SIGNATURE-----\n"
+}
+```
+
+It lives at `asides/<year>/<id>.json`, the id the SHA-256 of its canonical
+bytes, rendered exactly as acts are; a reader refuses any other rendering or
+path. It names its target by path and the SHA-256 of the file's bytes, so it
+names a file whether or not the file parses, which an act id could not, it
+cannot be moved onto another file, and a later rewrite that puts other bytes
+at the path is not covered. A person's set-aside carries `by`, `words` and
+`source`; a tool's set-aside of its own grant carries `tool`, `result`,
+`report` and `source` in their place, as a tool's act does. `at` orders
+nothing: a set-aside takes its target out whenever it was made, and the writer
+stamps it from its clock.
+
+### Two authorities
+
+- **`own`**: signed under the acts' namespace, `writ-act@v1`, by the key the
+  signer list names for its `recorded_by`. Its target must be a grant the
+  reader counts, recorded by the same principal, of the same shape (a person's
+  grant set aside with words, a tool's with its result). It can only take away
+  standing its key created, so it gives that key no power it lacks: the key
+  could already release the whole entry. It is a narrower release, which ends
+  one grant and leaves every other on the entry, the signer's own approval of
+  the original text and other signers' grants alike.
+- **`recovery`**: signed under `writ-recover@v1` by a key whose signer-list
+  line names that namespace explicitly, as an exact name and not a pattern:
+
+  ```text
+  trusted-agent   namespaces="writ-act@v1"     ssh-ed25519 AAAA...K1
+  ledger-recovery namespaces="writ-recover@v1" ssh-ed25519 AAAA...KR
+  ```
+
+  A line with no `namespaces=` option, which means any namespace to
+  ssh-keygen, does not qualify, so no key listed before set-asides existed
+  gains the power, and a careless edit of the list grants less rather than
+  more. Its target may be any file on the tip but a counted pin, which would
+  change how every entry is hashed, or a counted set-aside, which is never
+  undone: a broken or forged file, a stray file, another signer's act, a
+  release (which restores the grants it ended), or a set-aside that is itself
+  a problem. Whether the owner's writer may also clear problem files is a
+  setting of the signer list, not of writ: listing the owner's key with both
+  namespaces by name gives it the power, which is faster and weaker. The
+  recommended default is a separate key kept off the trusted agent's machine.
+
+### What a reader checks
+
+A set-aside counts when its signature verifies under its authority's
+namespace by a key the list names for its principal (by name, for recovery),
+its target is on the tip with exactly the named SHA-256, and its target is
+one its authority may take out. A set-aside that breaks any of these is
+itself a problem (exit 4): a bad recovery attempt stops the gate rather than
+doing anything quietly, and a forged set-aside pushed with the protection off
+is just another problem file, which the recovery key clears. Under `--rules`,
+a set-aside by a principal and key the list does not know is left out like
+any such act, so a gate whose list does not hold the recovery key does not
+honour a recovery set-aside, and the problem it targets stays. An own
+set-aside under rules counts only where its signer's acts could. Without a
+signer list, a reader checks only that a set-aside is intact, as it does an
+act.
+
+Each counted set-aside takes its target out of every answer: counted acts,
+left-out records and problems alike. The fold is otherwise unchanged. A
+broken or forged file never counted, so setting it aside changes no standing;
+it only lets the gate answer again. `status`, `why`, `check` (for the entries
+it names) and `verify` list each file set aside, what it appears to be (an act
+writ wrote, or a mangled file read loosely, its entry a hint and never
+trusted), what the reader would have made of it, and the set-aside, with its
+words and source. `why` shows an act set aside in the entry's history, marked.
+`status --json` lists them under `set_aside`. `verify --sources` checks a file
+set aside no further, and checks each set-aside's own words, or a tool's
+report, against its source.
+
+A set-aside only adds a file, so it never trips a gate's file witness, and it
+never silences one: the witness is checked against every file at the tip,
+set aside or not, after the set-asides apply, so a file that changed after
+the gate accepted it fails the gate whatever sets it aside.
+
+A gate still stops on a problem it has not been told to set aside. A broken
+file could be hiding a release, and the entry named inside it is not
+trustworthy, so scoping the stop to the entry a file names would let a
+mangled release of one entry pass that entry.
+
+### Writers
+
+`writ set-aside <act id or path> --words ... --source ...` records the own
+authority from a signer's writer clone, and refuses a release, another
+signer's act and anything the writer does not count, naming the recovery key.
+Like every other write, it refuses a ledger that fails verification.
+
+`writ recover set-aside <path or id> --key <recovery key> --by <person>
+--words ... --source ...` records the recovery authority through any writer
+clone, which carries it to the forge because that clone holds the branch's
+push key. The key is given at that moment, never configured, so the writer's
+own key never gains its power. The principal is the one the writer's signer
+list names for the key, or `--as`. The writer appends a recovery set-aside
+onto a ledger with problems only when, with it added, no problem is new and at
+least one is gone; nothing else is ever recorded onto such a ledger. It says
+what the target appears to be and what the reader made of it, and warns when
+it reads as a release: setting aside a legitimate release mangled by a tool
+leaves the grants it was meant to end in force, so the operator records the
+release again.
+
+Stamping ignores files set aside, so a far-future act set aside no longer
+moves later stamps.
+
+There is no undo. A grant set aside by mistake is restored by the person
+granting again, and a release set aside by mistake by recording it again.
+
+`writ agent` tells an agent to report exit 4 to the person with the problem
+lines, and never to set anything aside without the person's own words, nor to
+run `writ recover`.
+
+### Compatibility
+
+Acts and pins stay byte for byte as they are. writ 0.1.0 gives no result (exit
+4) on a ledger holding a set-aside, never a pass: `asides/` is not part of the
+ledger it knows. So every reader is upgraded before the first set-aside is
+written. A gate already stopped by a bad file loses nothing by that; a healthy
+gate would be stopped by an owner's set-aside. A signer list with a recovery
+line is read unchanged by writ 0.1.0 and by ssh-keygen. `status --json` keeps
+its schema name and gains the `set_aside` list and `ledger.asides`.
+
+## Retiring a key
+
+Removing a key from the signer list turns every act and pin it signed into a
+problem: `check`, `status` and `verify` give no result, and a writer re-made
+with a new key can neither adopt the ledger nor record. Moving the new key to a
+new principal fails the same way, through the pin. Keeping the old key listed
+keeps the gate working, and then whoever still holds the old key keeps
+counting: a release it signed after the rotation ends a grant, and `verify`
+passes. Retirement keeps the old key's past and refuses its future. This is
+mechanism M3 of the ledger recovery design.
+
+### By a record set, not by a date
+
+The cut cannot be a date. An act's `at` is its signer's own claim: a holder of
+the old key can date an act inside any window, and the writer's stamping
+cannot stop a key it does not hold. ssh-keygen's `valid-before` is checked at
+verification time, not signing time, so an expired key would fail every past
+signature, and writ refuses the option anyway. So the cut is a set of records:
+the paths of every record the key signed, listed at a ledger tip the gate has
+verified. A record's path is the hash of its content, so no record made later,
+whatever time it claims, is in the set.
+
+### The signer list
+
+```text
+trusted-agent ssh-ed25519 AAAA...K2
+trusted-agent writ-retired="trusted-agent-k1.records" ssh-ed25519 AAAA...K1
+```
+
+`writ-retired="<file>"` names the record set, a file in the signer list's own
+directory (a relative path, no `..`). It is one ledger path per line, sorted,
+after `#` comment lines that name the key and the tip it was listed at; blank
+lines and comments are ignored, and a path listed twice or one that is not a
+clean relative path is refused. A key is retired as a whole: every line that
+lists it must retire it with the same set, so no line counts it in full beside
+another that limits it. A list that breaks any of this, or names a set that is
+missing, is an error (exit 2), never read as something looser. The option
+keeps `namespaces=` beside it, so a retired recovery key keeps its namespace.
+
+ssh-keygen refuses the option ("bad options: unknown key option"), so a list
+with a retired line is writ's dialect of allowed-signers, no longer plain
+ssh-keygen. That costs nothing here: readers verify signatures in-process, and
+the writer uses ssh-keygen only to sign. The other way, the old key off the
+list and its records in a file named by a new reader flag, would be as safe (a
+gate that forgot the flag gives no result) but adds a flag to every reader
+command; the option keeps the whole key story in the one file that is already
+the root of trust. The record set lives with the gate's configuration, never on
+the ledger, so no ledger record, by the new key or any other, can widen it.
+
+### What a reader checks
+
+- A record signed by a retired key counts as before when its path is in the
+  set: its signature, principal and namespace are checked as for any key.
+- Any other record it signs is left out of `status`, `check` and `why`, listed
+  and counting for nothing, and is a problem for `verify`, as a record outside
+  the signer rules is. Leaving it out of the gate is safe because the gate's own
+  configuration explains it, and it keeps the gate answering while a holder of
+  the old key with push access adds noise. A record under the retired key's
+  principal signed by a key the list does not hold is still a forgery, a
+  problem.
+- A path in the set that is not a record on the tip is a problem (exit 4). The
+  set was listed at a verified tip, so a missing record was removed since, a
+  rewind across the old key's records that the tip alone now shows, or the set
+  is wrong. No set-aside clears it: it is the gate's configuration disagreeing
+  with the ledger, fixed in the configuration or by restoring the record.
+- A set-aside counts or not by its own signer like any record, so a retired
+  recovery key's later set-asides are left out and the problems they target
+  stay.
+
+### Listing the set
+
+`writ retire-key --key <public key> --signers <file> [--rules <file>]
+[--since <commit>] [--witness <file>] [--out <file>]` runs from any clone with
+the ledger, with the signer list that still lists the key. It verifies the
+ledger as `verify` does with the same trust, history, `--since` and
+`--witness` checks, and lists nothing from a tip that fails (exit 4). It refuses
+a list that already retires the key, and a key the list does not hold (exit
+2). It lists every act, pin and set-aside on the tip signed with the key, read
+before anything is sorted out, so a record already set aside is listed too; it
+counts for nothing either way. `--out` writes a file that must not exist yet;
+without it the set goes to stdout. It prints the signer-list line, or lines,
+that retire the key with that file: the same principals and namespaces, with
+`writ-retired` added.
+
+A writer reads with its own signer list, so one whose list retires its key
+refuses every act it would sign (exit 5: the act would not count), and `writ
+init` refuses a retired key.
+
+### Rotation and compromise
+
+1. Make the new key and re-make the writer with it (`writ init` on the same
+   clone), with a new deploy key.
+2. At a tip the gate has verified, list the old key's records with `writ
+   retire-key` into a file beside the signer list.
+3. In the signer list: the new key under the same principal, the old key's
+   line marked retired and naming that file. The change and the file go
+   through the gate's review together.
+4. Take the old key's deploy key off the branch's push allowlist.
+
+After a compromise, the same, then review the old key's records in the set
+from the suspected time of compromise, ordered by the ledger commit that added
+each and the forge's push log, never by `at`, and set aside each bad one with
+the recovery key. Setting aside a thief's release restores the grants it
+ended; setting aside a thief's grant ends it. If the set was frozen at a tip
+that already held a thief's records, those are set aside the same way. The
+recovery key and tools' keys retire the same way.
+
+One signer list per deployment keeps this whole: a gate whose list was not
+updated still counts the old key fully.
+
+### Compatibility
+
+Acts, pins and set-asides are unchanged. writ 0.1.0, and any reader that does
+not know the option, refuses a signer list with a retired line (exit 2), never
+counting the retired key in full, so every gate is upgraded before a rotation
+that uses it. `status` now heads its list of left-out records "left out by the
+signer list or rules", since a retired key's later records are left out with
+or without rules.
+
+## The restore procedure
+
+The owner of a ledger the forge lost, rewound or damaged follows one procedure,
+written out with its commands in the README, "Restoring a ledger". It uses
+only what writ already has, and adds no record: a set-aside handles a bad file
+by appending, the writers handle a lost or rewound branch, and only a branch
+whose paths hold other bytes needs history rewritten. This is mechanism M5 of
+the ledger recovery design.
+
+**Which case.** The owner's writer clone tells the cases apart, because it
+holds the last ledger it published and compares the forge's against it.
+`writ sync` says when the forge lost the branch or moved backwards, and
+repairs both. It refuses, by path, a file the forge holds with other bytes,
+and a forge commit it lacks that changes or removes a record, by path and
+commit, and keeps its own tip either way. When it is in step, `writ verify`
+in the same clone separates a bad file on the tip, a problem named by path,
+from a history that changes or removes a file. When the writer is whole and a gate still fails, the gate's own state
+is at fault, and its witness is seeded again. The gate's own output agrees:
+no ledger, a witnessed file the tip lacks, a problem naming a file, or a
+witnessed file that changed.
+
+**A lost or rewound branch** is repaired by any writer clone's next sync:
+re-published when the forge lost the branch, pushed again or united when the
+forge lost commits. Acts never share a path, so the union loses nothing. A
+gate with a file witness refuses the rewound tip until then, so it never
+accepts a dropped release in between.
+
+**A bad file** on a tip that is otherwise whole is set aside with the recovery
+key (see "Setting aside"). The file stays, the history only adds, and every
+gate answers again from the acts it counted before.
+
+**Conflicting bytes at a path** are the one case appending cannot reach: a
+writer's sync refuses the forge's file, every write stops, and a witnessed
+gate refuses the tip. That holds whether the history was rewritten or the
+change was committed on top of the writer's tip. The forge's administrator
+lifts the branch protection and force-pushes the known-good tip T back, then
+restores the protection:
+
+1. Every writer stops, so none records while the branch is replaced.
+2. T is the newest tip in a writer clone's reflog that verifies and holds
+   every file each gate witnessed.
+3. The damaged branch is kept as evidence, as a git bundle outside the forge.
+4. T is pushed with a lease on the damaged tip, so nothing pushed since is
+   overwritten.
+5. Each writer clone whose branch changes or lacks a file of T is reset to T,
+   and every writer syncs until it is in step.
+6. Anything bad that T itself holds is set aside with the recovery key.
+
+Before a writer takes any commit from the forge, a fast-forward included,
+it reads each commit it lacks against that commit's parents. One that
+changes or removes a record (an act, a pin or a set-aside) is refused with
+exit 4, naming the path and the commit, and the clone stays at its own tip.
+So a file changed in a commit on top of the tip leaves every writer clone at
+T, its branch tip. A clone that holds the change anyway, because it took it
+before sync refused such commits or outside writ, is the one step 5 resets
+before it syncs again; it would otherwise push the change back as a
+fast-forward. A change to any other file on the branch, such as its
+README.md, is taken as before and left to verification.
+
+**Total loss**, the forge's branch and every writer clone gone, is rebuilt from
+any copy of the files, a gate's depth 1 fetch included: one new orphan commit
+of that tree, pushed. Signatures are on the records, so it verifies, a file
+witness accepts it when it holds every file it lists, and a new writer clone
+adopts it. A gate that keeps a commit for `verify --since` needs it reset, as
+a reviewed change to the gate.
+
+**A gate's witness** is seeded again only from a tip the gate has confirmed is
+a writer clone's, after checking that tip against the old witness when that
+can still be read: a reseed from a tip that lost files accepts the loss for
+good, and is the one step here that can.
+
 ## Checks
 
 The end-to-end tests in `internal/cli` (`checks_test.go`) hold writ to these,
@@ -558,9 +945,49 @@ by number:
    edited after signing.
 7. A rewound ledger tip is refused with `--since`, and so is a tip that
    descends from the witness but deletes an act.
+8. A gate with a file witness refuses, from a depth 1 fetch, a tip that lost a
+   file it accepted, such as a rewind that drops a release; without the
+   witness that tip passes. A tip that holds other bytes at a witnessed path is
+   refused too, a tip that only adds passes, and a missing witness is an
+   error, never a fresh start (`witness_test.go`).
+
+`aside_test.go` holds writ to the recovery design's checks for set-asides:
+
+- A forged act set aside with the recovery key brings `check` back to exit 0
+  with every approval kept, and the writer records again.
+- The owner's key cannot sign a recovery record: the writer refuses it, and
+  one pushed past the writer is a problem.
+- A set-aside naming other bytes than the file holds is a problem.
+- writ 0.1.0 gives exit 4, never 0, on a ledger holding a set-aside.
+- A set-aside never silences the file witness: a witnessed file that changed
+  fails the gate even once it is set aside.
+
+`retire_test.go` holds writ to the recovery design's checks for key
+retirement:
+
+- Rotating a key with its record set keeps every approval it made, at the gate
+  and for `verify`, and the writer re-made with the new key records again.
+- An act the retired key signs after retirement, dated before it, is left out
+  of `check` and `status` and is a problem for `verify`; keeping both keys
+  listed would have counted it.
+- A ledger missing a record the set names, from a rewind or a set naming a
+  file never there, is a problem at the gate.
+- `retire-key` lists nothing from a tip that fails verification, and writ
+  0.1.0 refuses a signer list that retires a key (exit 2).
+
+`restore_test.go` walks through the restore procedure with the commands the
+README documents, one test per case: a branch the forge lost and one it
+rewound, each repaired by the writer's sync; a bad file set aside with the
+recovery key; conflicting bytes at a path, on a rewritten history and
+committed on top of the tip (which every writer's sync refuses, naming the
+file and the commit, and keeps its own tip), each restored by force-pushing
+the known-good tip from the writer's reflog; a branch rebuilt
+from a depth 1 copy of its files; and a gate's witness seeded again from a
+writer clone's tip, after its old witness refuses a stale one.
 
 ## Not in this version
 
-Migrating a kept ledger, the forge's branch protection, key management, and
-the tooling that keeps captures of the person's words for `--sources`. Checks
+Migrating a kept ledger, the forge's branch protection, key generation and
+storage, and the tooling that keeps captures of the person's words
+for `--sources`. Checks
 2 and 4's capture half need those and are set up where writ is deployed.

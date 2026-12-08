@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"slices"
@@ -110,7 +111,7 @@ func (a *app) sync(args []string) error {
 	}
 	res, err := w.Sync()
 	if err != nil {
-		return exit(ExitRefused, "%v", err)
+		return exit(syncExit(err), "%v", err)
 	}
 	a.reportSync(res)
 	if !res.Pushed && res.Replayed == 0 && !res.United {
@@ -119,7 +120,21 @@ func (a *app) sync(args []string) error {
 	return nil
 }
 
+// syncExit is the exit code of a sync that failed: a forge whose commits
+// change or remove a record is a ledger that fails verification, and anything
+// else is a write writ could not make.
+func syncExit(err error) int {
+	var edited *ledger.EditedError
+	if errors.As(err, &edited) {
+		return ExitInvalid
+	}
+	return ExitRefused
+}
+
 func (a *app) reportSync(res ledger.SyncResult) {
+	if res.Lost {
+		a.warnf("the forge no longer has the ledger branch this clone last fetched; re-publishing the ledger this clone holds\n")
+	}
 	if res.Rewound {
 		a.warnf("the forge's ledger moved backwards since this clone last fetched it; acts it lost are being restored\n")
 	}
@@ -184,7 +199,7 @@ func (a *app) record(verb string, args []string) error {
 	// Read standing as the forge has it, and publish anything pending first.
 	pre, err := w.Sync()
 	if err != nil {
-		return exit(ExitRefused, "refusing to record: the ledger could not be brought in step with the forge: %v", err)
+		return exit(syncExit(err), "refusing to record: the ledger could not be brought in step with the forge: %v", err)
 	}
 	a.reportSync(pre)
 
@@ -202,12 +217,13 @@ func (a *app) record(verb string, args []string) error {
 	}
 	// The act is stamped after every act on the ledger, those this writer's
 	// rules leave out included: a gate that counts them must fold this act
-	// after them.
+	// after them. A file set aside dates nothing.
 	seen := slices.Clone(l.Records)
 	l.Admit(trust)
 	if len(l.Problems) > 0 {
 		return exit(ExitInvalid, "refusing to record onto a ledger that fails verification: %s", l.Problems[0])
 	}
+	seen = withoutSetAside(seen, l)
 	rd := &reader{app: a, cfg: w.Cfg}
 	b, err := rd.binder(l.Binder())
 	if err != nil {
@@ -229,7 +245,7 @@ func (a *app) record(verb string, args []string) error {
 
 	a1 := act.Act{
 		V: act.Version, Verb: verb, Entry: id, AtCommit: commit, By: w.Cfg.By, RecordedBy: w.Cfg.As,
-		Words: words, Source: source, At: stamp(seen),
+		Words: words, Source: source,
 	}
 	if tool {
 		a1.By, a1.Words, a1.Tool, a1.Result, a1.Report = "", "", w.Cfg.Tool, result, digest
@@ -250,6 +266,9 @@ func (a *app) record(verb string, args []string) error {
 			return nil
 		}
 		a1.Kind, a1.Hash, a1.Binder = act.Grant, it.Hash, b.ID.String()
+	}
+	if a1.At, err = ledger.Stamp(now(), ledger.DatedActs(seen)); err != nil {
+		return exit(ExitRefused, "refusing to record: %v", err)
 	}
 	if err := a1.Validate(); err != nil {
 		return exit(ExitRefused, "refusing to record: %v", err)
@@ -276,7 +295,7 @@ func (a *app) record(verb string, args []string) error {
 	if err != nil {
 		return exit(ExitRefused, "recorded act %s in the writer clone, and it is not on the forge: %v. Run writ sync", short(rec.ID()), err)
 	}
-	a.reportSync(ledger.SyncResult{Rewound: res.Rewound, United: res.United, Replayed: res.Replayed})
+	a.reportSync(ledger.SyncResult{Lost: res.Lost, Rewound: res.Rewound, United: res.United, Replayed: res.Replayed})
 
 	word := ledger.Participle(verb)
 	if a1.Kind == act.Retire {
@@ -289,18 +308,6 @@ func (a *app) record(verb string, args []string) error {
 	a.printf("%s %s at %s (%s)\nact %s, published to %s/%s at %s\n",
 		word, id, short(commit), what, rec.ID(), w.Cfg.Remote, w.Cfg.Branch, short(res.Tip))
 	return nil
-}
-
-// stamp is now, in whole UTC seconds, and strictly after every act already on
-// the ledger, so one writer's acts fold in the order it recorded them.
-func stamp(recs []act.Record) string {
-	t := now().UTC().Truncate(time.Second)
-	for _, r := range recs {
-		if prev := r.Act.Time(); !t.After(prev) {
-			t = prev.Add(time.Second)
-		}
-	}
-	return t.Format(act.TimeFormat)
 }
 
 // sign signs an act with the configured key and checks the result with writ's
@@ -332,4 +339,11 @@ func sign(cfg *ledger.Config, a act.Act, trust ledger.Trust) (act.Record, error)
 		return act.Record{}, fmt.Errorf("the new act would not count: %s", why)
 	}
 	return rec, nil
+}
+
+// withoutSetAside drops from recs the acts the ledger's set-asides take out.
+func withoutSetAside(recs []act.Record, l *ledger.Ledger) []act.Record {
+	return slices.DeleteFunc(recs, func(r act.Record) bool {
+		return slices.ContainsFunc(l.SetAside, func(s ledger.SetAside) bool { return s.Path == r.Act.Path() })
+	})
 }

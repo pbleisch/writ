@@ -68,6 +68,24 @@ type ConflictError struct{ Why string }
 
 func (e *ConflictError) Error() string { return e.Why }
 
+// EditedError is a forge tip whose commits this clone lacks change or remove
+// a record: sync will not adopt it. Problems name each path and the commit
+// that does it.
+type EditedError struct {
+	Tip      string
+	Problems []Problem
+}
+
+func (e *EditedError) Error() string {
+	var b strings.Builder
+	fmt.Fprintf(&b, "refusing the forge's ledger: a commit this clone lacks changes or removes a record; this clone stays at %s", short(e.Tip))
+	for _, p := range e.Problems {
+		b.WriteString("\n  ")
+		b.WriteString(p.String())
+	}
+	return b.String()
+}
+
 // LoadConfig reads the writer configuration of the repository r is in. It
 // returns nil and no error when there is none.
 func LoadConfig(r gitx.Repo) (*Config, error) {
@@ -163,9 +181,11 @@ func (w *Writer) trackingRef() string {
 }
 
 // Fetch brings the remote's branches, the ledger branch included, into their
-// remote-tracking refs. It never writes a local branch.
+// remote-tracking refs, and drops the tracking ref of a branch the remote no
+// longer has, so a ledger the forge lost is never taken for one it holds. It
+// never writes a local branch.
 func (w *Writer) Fetch() error {
-	_, err := w.Repo.Run("fetch", "--quiet", w.Cfg.Remote,
+	_, err := w.Repo.Run("fetch", "--quiet", "--prune", w.Cfg.Remote,
 		"+refs/heads/*:refs/remotes/"+w.Cfg.Remote+"/*")
 	return err
 }
@@ -183,6 +203,36 @@ func (w *Writer) Append(rec act.Record) (bool, error) {
 func (w *Writer) AppendPin(rec act.PinRecord) (bool, error) {
 	msg := fmt.Sprintf("pin binder %s\n\npin %s\nrecorded by %s\n", rec.Pin.Binder, rec.ID(), rec.Pin.RecordedBy)
 	return w.appendFile(rec.Pin.Path(), rec.File(), msg)
+}
+
+// AppendAside commits one set-aside onto the local ledger branch.
+func (w *Writer) AppendAside(rec act.AsideRecord) (bool, error) {
+	a := rec.Aside
+	msg := fmt.Sprintf("set aside %s\n\naside %s, authority %s\nby %s, recorded by %s\nsource %s\n",
+		a.Target, rec.ID(), a.Authority, a.Who(), a.RecordedBy, a.Source)
+	return w.appendFile(a.Path(), rec.File(), msg)
+}
+
+// File reads one file of a ledger tip: nil and no error when the tip has no
+// such path.
+func File(r gitx.Repo, tip, path string) ([]byte, error) {
+	files, err := r.LsTree(tip)
+	if err != nil {
+		return nil, err
+	}
+	for _, f := range files {
+		if f.Path == path {
+			blobs, err := r.ReadBlobs([]string{f.Blob})
+			if err != nil {
+				return nil, err
+			}
+			if blobs[f.Blob] == nil {
+				return []byte{}, nil
+			}
+			return blobs[f.Blob], nil
+		}
+	}
+	return nil, nil
 }
 
 func (w *Writer) appendFile(path string, data []byte, msg string) (bool, error) {
@@ -288,6 +338,9 @@ type SyncResult struct {
 	// Rewound is set when the forge's tip no longer contains the tip this
 	// clone last fetched: someone moved the ledger backwards or sideways.
 	Rewound bool
+	// Lost is set when the forge no longer has the ledger branch at all,
+	// though this clone had fetched it. The push re-publishes it.
+	Lost bool
 }
 
 // maxAttempts bounds how often a lost push is retried. Each signer has one
@@ -313,6 +366,13 @@ func (w *Writer) Sync() (SyncResult, error) {
 		}
 		if err := w.Fetch(); err != nil {
 			return res, err
+		}
+		if before != "" {
+			after, err := w.Repo.RefCommit(w.trackingRef())
+			if err != nil {
+				return res, err
+			}
+			res.Lost = res.Lost || after == ""
 		}
 		if err := w.reconcile(before, &res); err != nil {
 			return res, err
@@ -384,6 +444,11 @@ func (w *Writer) reconcile(before string, res *SyncResult) error {
 	if ok, err := w.Repo.IsAncestor(remote, local); err != nil || ok {
 		return err
 	}
+	// Every way on from here takes the forge's commits into this clone's
+	// branch, so none may change or remove a record.
+	if err := w.onlyAddsSince(local, remote); err != nil {
+		return err
+	}
 	if ok, err := w.Repo.IsAncestor(local, remote); err != nil {
 		return err
 	} else if ok {
@@ -418,6 +483,35 @@ func (w *Writer) reconcile(before string, res *SyncResult) error {
 	}
 	_, err = w.Repo.Run("update-ref", w.localRef(), next, local)
 	return err
+}
+
+// onlyAddsSince refuses the forge's tip when a commit it has and this clone
+// lacks changes or removes a record, against any of its parents. A change to
+// any other file is left to the reader's verification, as before.
+func (w *Writer) onlyAddsSince(local, remote string) error {
+	out, err := w.Repo.Run("rev-list", "--reverse", "--topo-order", "--parents", remote, "^"+local)
+	if err != nil {
+		return err
+	}
+	var problems []Problem
+	for line := range strings.SplitSeq(out, "\n") {
+		ids := strings.Fields(line)
+		for _, parent := range ids[min(1, len(ids)):] {
+			ps, err := onlyAdds(w.Repo, parent, ids[0])
+			if err != nil {
+				return err
+			}
+			for _, p := range ps {
+				if IsRecordPath(p.Path) {
+					problems = append(problems, p)
+				}
+			}
+		}
+	}
+	if len(problems) > 0 {
+		return &EditedError{Tip: local, Problems: problems}
+	}
+	return nil
 }
 
 func (w *Writer) revList(args ...string) ([]string, error) {

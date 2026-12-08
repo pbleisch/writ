@@ -55,16 +55,32 @@ Writer (only in the clone writ init made for its signer):
   release   <entry> --words "<exact words>" --source <ref> [--at <commit>]
             a tool's writer: --result "<one line>" --report <file>
             --source <ref>, in place of --words
+  set-aside <act id or path> --words "<exact words>" --source <ref>
+            ends one of this signer's own grants, leaving every other
+            grant on the entry; a tool's writer: --result, --report
+  recover set-aside <path or id> --key <recovery key> --by <person>
+            --words "<exact words>" --source <ref> [--as <principal>]
+            takes any file but a counted pin or set-aside out of every
+            answer, signed with the recovery key
   sync
 
 Readers (any clone that has the ledger branch):
   status    [--at <commit>] [--signers <file> [--rules <file>]] [--json]
+            [--witness <file>]
   check     <entry> [--by <principal>]... [<entry> [--by <principal>]...]...
-            --at <commit> --signers <file> [--rules <file>]
+            --at <commit> --signers <file> [--rules <file>] [--witness <file>]
   verify    --signers <file> [--rules <file>] [--since <commit>]
             [--sources <dir>]
+            [--witness <file> [--update-witness] | --seed-witness <file>]
   why       <entry> [--at <commit>] [--signers <file> [--rules <file>]]
   hash      <entry> [--at <commit>]
+
+Key retirement (whoever keeps the gate's signer list):
+  retire-key --key <public key> --signers <file> [--rules <file>]
+            [--since <commit>] [--witness <file>] [--out <file>]
+            lists every record the key signed, at a ledger tip that
+            verifies: the record set a signer-list line names with
+            writ-retired="<file>", so the key counts only for those
 
 Binders (what computes an entry's binding hash; the ledger pins one):
   binder test [--binder <name>@<version>] [--at <commit>] [--vectors <dir>]
@@ -77,7 +93,15 @@ Reader flags: --branch writ, --remote origin, --ledger <rev> (read this
 revision as the ledger), --root <dir> (corpus@1 only: the corpus root, found
 from <dir>/_schema otherwise). --rules <file>: the gate's signer rules, whose
 acts count on which kinds; an act outside them is left out, and verify
-reports it.
+reports it. A signer-list line with writ-retired="<file>" retires its key: it
+counts only for the records that file, kept beside the list, names; any other
+is left out, and a named record missing from the ledger fails verification.
+--witness <file>: the gate's file witness, one "<blob> <path>" line
+for each file of the last ledger tip it accepted; a tip that lacks one of
+them, or holds other bytes at one, fails verification. It needs only the tip,
+so it works from a depth 1 fetch. verify --update-witness rewrites it from a
+tip that verified; verify --seed-witness <file> starts one, and refuses a file
+that exists. A missing or unreadable witness is an error, never a fresh start.
 
 For a script or agent driving writ:
   agent     prints writ's instructions for it, as plain text
@@ -108,19 +132,22 @@ func Run(args []string, stdout, stderr io.Writer) int {
 	}
 	app := &app{repo: gitx.Repo{Dir: dir}, out: stdout, err: stderr}
 	cmds := map[string]func([]string) error{
-		"init":    app.init,
-		"approve": func(a []string) error { return app.record("approve", a) },
-		"ratify":  func(a []string) error { return app.record("ratify", a) },
-		"release": func(a []string) error { return app.record("release", a) },
-		"sync":    app.sync,
-		"status":  app.status,
-		"check":   app.check,
-		"verify":  app.verify,
-		"why":     app.why,
-		"hash":    app.hash,
-		"agent":   app.agent,
-		"binder":  app.binder,
-		"help":    func([]string) error { _, _ = fmt.Fprint(stdout, usage); return nil },
+		"init":       app.init,
+		"approve":    func(a []string) error { return app.record("approve", a) },
+		"ratify":     func(a []string) error { return app.record("ratify", a) },
+		"release":    func(a []string) error { return app.record("release", a) },
+		"sync":       app.sync,
+		"set-aside":  app.setAsideOwn,
+		"recover":    app.recoverSetAside,
+		"status":     app.status,
+		"check":      app.check,
+		"verify":     app.verify,
+		"why":        app.why,
+		"hash":       app.hash,
+		"retire-key": app.retireKey,
+		"agent":      app.agent,
+		"binder":     app.binder,
+		"help":       func([]string) error { _, _ = fmt.Fprint(stdout, usage); return nil },
 	}
 	cmd, ok := cmds[args[0]]
 	if !ok {
@@ -207,6 +234,14 @@ func newFlags(name string, a *app) *flag.FlagSet {
 // readerOpts are the flags every reader shares.
 type readerOpts struct {
 	branch, remote, ledgerRev, root, at, signers, rules string
+	// witness is the gate's file witness: every file of the last ledger tip
+	// it accepted.
+	witness string
+}
+
+// registerWitness registers --witness.
+func (o *readerOpts) registerWitness(fs *flag.FlagSet) {
+	fs.StringVar(&o.witness, "witness", "", "the gate's file witness: a tip that lacks a file it lists, or holds other bytes at one, fails verification")
 }
 
 // registerTrust registers --signers and --rules.
@@ -337,6 +372,12 @@ func (rd *reader) ledger() (*ledger.Ledger, ledger.Trust, error) {
 	if err != nil {
 		return nil, trust, err
 	}
+	var witness ledger.FileWitness
+	if rd.opts.witness != "" {
+		if witness, err = ledger.ReadFileWitness(rd.opts.witness); err != nil {
+			return nil, trust, exit(ExitError, "file witness: %v. A gate starts one only deliberately, with writ verify --seed-witness from a tip it trusts", err)
+		}
+	}
 	ref, err := ledger.Resolve(rd.app.repo, rd.opts.branch, rd.opts.remote, rd.opts.ledgerRev)
 	if err != nil {
 		return nil, trust, err
@@ -346,6 +387,9 @@ func (rd *reader) ledger() (*ledger.Ledger, ledger.Trust, error) {
 		return nil, trust, err
 	}
 	l.Admit(trust)
+	if witness != nil {
+		l.Problems = append(l.Problems, witness.Check(l.Files)...)
+	}
 	return l, trust, nil
 }
 

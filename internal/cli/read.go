@@ -20,6 +20,7 @@ func (a *app) status(args []string) error {
 	fs := newFlags("status", a)
 	o.register(fs, true)
 	o.registerTrust(fs, "an allowed-signers file; acts not signed by a listed key are refused")
+	o.registerWitness(fs)
 	fs.BoolVar(&asJSON, "json", false, "print a JSON document")
 	pos, err := parse(fs, args)
 	if err != nil {
@@ -92,7 +93,11 @@ func (a *app) statusText(v statusView) {
 	case v.trust.Signers != nil:
 		trust = "signers checked"
 	}
-	a.printf("ledger %s at %s: %d act%s, %s\n", v.l.Ref.Name, short(v.l.Ref.Tip), len(v.l.Records), plural(len(v.l.Records), "", "s"), trust)
+	asides := ""
+	if n := len(v.l.SetAside); n > 0 {
+		asides = fmt.Sprintf(", %d file%s set aside", n, plural(n, "", "s"))
+	}
+	a.printf("ledger %s at %s: %d act%s%s, %s\n", v.l.Ref.Name, short(v.l.Ref.Tip), len(v.l.Records), plural(len(v.l.Records), "", "s"), asides, trust)
 	a.printf("binder %s at %s\n\n", v.binder, short(v.commit))
 
 	tw := tabwriter.NewWriter(a.out, 0, 0, 2, ' ', 0)
@@ -134,19 +139,46 @@ func (a *app) statusText(v statusView) {
 	if n := len(v.listing.Problems); n > 0 {
 		a.printf("\nthe binder skipped %d file%s that %s not an entry (status --json lists them)\n", n, plural(n, "", "s"), plural(n, "is", "are"))
 	}
+	a.listSetAside(v.l.SetAside)
 	a.leftOut(v.l.LeftOut)
 	for _, p := range v.l.Problems {
 		a.printf("! %s\n", p)
 	}
 }
 
-// leftOut lists acts and pins the signer rules leave out. They fail nothing,
-// so they are shown, never counted.
+// setAside lists files counted set-asides take out of every answer: each
+// file, what it appears to be and what it was here, and the record that set
+// it aside, with its words and source.
+func (a *app) listSetAside(out []ledger.SetAside) {
+	if len(out) == 0 {
+		return
+	}
+	a.printf("\n%d file%s set aside, counting for nothing here:\n", len(out), plural(len(out), "", "s"))
+	for _, s := range out {
+		a.printf("  %s: %s (was %s)\n", s.Path, s.What, s.Was)
+		a.asideBy(s.By, "    ")
+	}
+}
+
+// asideBy says which record set a file aside, with its words and source, or
+// a tool's result, report and source.
+func (a *app) asideBy(r act.AsideRecord, indent string) {
+	a.printf("%sset aside by %s\n", indent, ledger.AsideLine(r))
+	if r.Aside.IsTool() {
+		a.printf("%s  result: %q\n%s  report: %s\n%s  source: %s\n", indent, r.Aside.Result, indent, r.Aside.Report, indent, r.Aside.Source)
+		return
+	}
+	a.printf("%s  words: %q\n%s  source: %s\n", indent, r.Aside.Words, indent, r.Aside.Source)
+}
+
+// leftOut lists records the signer rules leave out, and those signed by a
+// retired key outside its record set. They fail nothing but verify, so they
+// are shown, never counted.
 func (a *app) leftOut(out []ledger.LeftOut) {
 	if len(out) == 0 {
 		return
 	}
-	a.printf("\n%d record%s left out by the signer rules, counting for nothing here:\n", len(out), plural(len(out), "", "s"))
+	a.printf("\n%d record%s left out by the signer list or rules, counting for nothing here:\n", len(out), plural(len(out), "", "s"))
 	for _, o := range out {
 		a.printf("  %s\n", o)
 	}
@@ -196,6 +228,26 @@ func toJSONAct(r *act.Record) *jsonAct {
 		Words: a.Words, Result: a.Result, Report: a.Report, Source: a.Source}
 }
 
+type jsonAside struct {
+	ID        string `json:"id"`
+	Path      string `json:"path"`
+	Authority string `json:"authority"`
+	At        string `json:"at"`
+	By        string `json:"by,omitempty"`
+	Tool      string `json:"tool,omitempty"`
+	Recorder  string `json:"recorded_by"`
+	Words     string `json:"words,omitempty"`
+	Result    string `json:"result,omitempty"`
+	Report    string `json:"report,omitempty"`
+	Source    string `json:"source"`
+}
+
+func toJSONAside(r act.AsideRecord) jsonAside {
+	a := r.Aside
+	return jsonAside{ID: r.ID(), Path: a.Path(), Authority: a.Authority, At: a.At, By: a.By, Tool: a.Tool,
+		Recorder: a.RecordedBy, Words: a.Words, Result: a.Result, Report: a.Report, Source: a.Source}
+}
+
 func (a *app) statusJSON(v statusView, code int) error {
 	type entry struct {
 		Entry      string     `json:"entry"`
@@ -212,29 +264,38 @@ func (a *app) statusJSON(v statusView, code int) error {
 		Entry  string `json:"entry,omitempty"`
 		Detail string `json:"detail"`
 	}
+	type setAside struct {
+		Path  string    `json:"path"`
+		Entry string    `json:"entry,omitempty"`
+		What  string    `json:"what"`
+		Was   string    `json:"was"`
+		By    jsonAside `json:"by"`
+	}
 	type binderDoc struct {
 		Pin      string           `json:"pin"`
 		At       string           `json:"at"`
 		Problems []binder.Problem `json:"problems"`
 	}
 	doc := struct {
-		Schema  string    `json:"schema"`
-		Exit    int       `json:"exit"`
-		Ledger  any       `json:"ledger"`
-		Binder  binderDoc `json:"binder"`
-		Signers bool      `json:"signers_checked"`
-		Rules   bool      `json:"rules_checked"`
-		Entries []entry   `json:"entries"`
-		LeftOut []problem `json:"left_out"`
-		Probs   []problem `json:"problems"`
+		Schema  string     `json:"schema"`
+		Exit    int        `json:"exit"`
+		Ledger  any        `json:"ledger"`
+		Binder  binderDoc  `json:"binder"`
+		Signers bool       `json:"signers_checked"`
+		Rules   bool       `json:"rules_checked"`
+		Entries []entry    `json:"entries"`
+		Aside   []setAside `json:"set_aside"`
+		LeftOut []problem  `json:"left_out"`
+		Probs   []problem  `json:"problems"`
 	}{
 		Schema:  "writ/status/v2",
 		Exit:    code,
-		Ledger:  map[string]any{"ref": v.l.Ref.Name, "tip": v.l.Ref.Tip, "acts": len(v.l.Records)},
+		Ledger:  map[string]any{"ref": v.l.Ref.Name, "tip": v.l.Ref.Tip, "acts": len(v.l.Records), "asides": len(v.l.Asides)},
 		Binder:  binderDoc{Pin: v.binder.String(), At: v.commit, Problems: v.listing.Problems},
 		Signers: v.trust.Signers != nil,
 		Rules:   v.trust.Rules != nil,
 		Entries: []entry{},
+		Aside:   []setAside{},
 		LeftOut: []problem{},
 		Probs:   []problem{},
 	}
@@ -248,6 +309,9 @@ func (a *app) statusJSON(v statusView, code int) error {
 			e.Grants = append(e.Grants, toJSONAct(&s.Grants[i]))
 		}
 		doc.Entries = append(doc.Entries, e)
+	}
+	for _, x := range v.l.SetAside {
+		doc.Aside = append(doc.Aside, setAside{Path: x.Path, Entry: x.Entry, What: x.What, Was: x.Was, By: toJSONAside(x.By)})
 	}
 	for _, o := range v.l.LeftOut {
 		doc.LeftOut = append(doc.LeftOut, problem{Path: o.Path, Entry: o.Entry, Detail: o.Detail})
@@ -297,6 +361,7 @@ func (a *app) check(args []string) error {
 	fs := newFlags("check", a)
 	o.register(fs, true)
 	o.registerTrust(fs, "the allowed-signers file (required)")
+	o.registerWitness(fs)
 	fs.Func("by", "a signer whose own grant must be in force on the entry it follows (repeatable)", func(p string) error {
 		if len(reqs) == 0 {
 			return errors.New("--by follows the entry it names a signer for")
@@ -318,7 +383,7 @@ func (a *app) check(args []string) error {
 		args = fs.Args()[1:]
 	}
 	if len(reqs) == 0 || o.at == "" || o.signers == "" {
-		return exit(ExitError, "usage: writ check <entry> [--by <principal>]... [<entry> ...] --at <commit> --signers <file> [--rules <file>]")
+		return exit(ExitError, "usage: writ check <entry> [--by <principal>]... [<entry> ...] --at <commit> --signers <file> [--rules <file>] [--witness <file>]")
 	}
 	rd, err := a.reader(o)
 	if err != nil {
@@ -403,9 +468,12 @@ func (a *app) check(args []string) error {
 		}
 	}
 	var out []ledger.LeftOut
+	var aside []ledger.SetAside
 	for _, e := range entries {
 		out = append(out, l.LeftOutOn(e)...)
+		aside = append(aside, l.SetAsideOn(e)...)
 	}
+	a.listSetAside(aside)
 	a.leftOut(out)
 	if len(failing) > 0 {
 		return quiet(ExitNotGranted)
@@ -456,63 +524,79 @@ func requireLine(s ledger.Standing, by, commit string) (bool, string) {
 
 func (a *app) verify(args []string) error {
 	var o readerOpts
-	var since, sources string
+	var since, sources, seed string
+	var update bool
 	fs := newFlags("verify", a)
 	o.register(fs, false)
 	o.registerTrust(fs, "the allowed-signers file (required)")
+	o.registerWitness(fs)
 	fs.StringVar(&since, "since", "", "a ledger tip verified before; the ledger must still contain it")
 	fs.StringVar(&sources, "sources", "", "a directory of captures; each act's words, or a tool's report, must be in its source")
+	fs.BoolVar(&update, "update-witness", false, "when the ledger verifies, rewrite the --witness file from its tip")
+	fs.StringVar(&seed, "seed-witness", "", "when the ledger verifies, start a file witness from its tip in this file, which must not exist")
 	pos, err := parse(fs, args)
 	if err != nil {
 		return err
 	}
 	if len(pos) > 0 || o.signers == "" {
-		return exit(ExitError, "usage: writ verify --signers <file> [--rules <file>] [--since <commit>] [--sources <dir>]")
+		return exit(ExitError, "usage: writ verify --signers <file> [--rules <file>] [--since <commit>] [--sources <dir>] [--witness <file> [--update-witness] | --seed-witness <file>]")
+	}
+	if update && o.witness == "" {
+		return exit(ExitError, "--update-witness rewrites the file --witness names, and there is none; start a witness with --seed-witness")
+	}
+	if seed != "" && o.witness != "" {
+		return exit(ExitError, "--seed-witness starts a witness, and --witness checks one; pass one of them")
 	}
 	rd, err := a.reader(o)
 	if err != nil {
 		return err
 	}
-	l, trust, err := rd.ledger()
+	l, trust, problems, err := a.verification(rd, since)
 	if err != nil {
 		return err
-	}
-	problems := l.Problems
-	// verify leaves nothing out: an act or a pin the rules would leave out of
-	// an answer is one nobody may make.
-	for _, out := range l.LeftOut {
-		problems = append(problems, ledger.Problem{Path: out.Path, Detail: out.Detail})
-	}
-	history, err := ledger.AppendOnly(a.repo, l.Ref.Tip)
-	if err != nil {
-		return err
-	}
-	problems = append(problems, history...)
-	if since != "" {
-		w, err := ledger.Witness(a.repo, since, l.Ref.Tip)
-		if err != nil {
-			return err
-		}
-		problems = append(problems, w...)
 	}
 	if sources != "" {
-		problems = append(problems, ledger.Words(sources, l.Records)...)
+		// A file set aside is checked no further; the set-aside's own words
+		// are checked in its place.
+		problems = append(problems, ledger.Words(sources, ledger.SourcedActs(l.Records))...)
+		problems = append(problems, ledger.Words(sources, ledger.SourcedAsides(l.Asides))...)
 	}
 	if len(problems) > 0 {
 		for _, p := range problems {
 			a.printf("! %s\n", p)
 		}
 		a.printf("the ledger %s at %s fails verification: %d problem%s\n", l.Ref.Name, short(l.Ref.Tip), len(problems), plural(len(problems), "", "s"))
+		a.listSetAside(l.SetAside)
 		return quiet(ExitInvalid)
+	}
+	witnessed := ""
+	switch tip := ledger.WitnessOf(l.Files); {
+	case seed != "":
+		if err := ledger.SeedFileWitness(seed, tip); err != nil {
+			return exit(ExitError, "file witness not seeded: %v", err)
+		}
+		witnessed = fmt.Sprintf("seeded the file witness %s with the %d files at %s", seed, len(tip), short(l.Ref.Tip))
+	case update:
+		if err := ledger.UpdateFileWitness(o.witness, tip); err != nil {
+			return exit(ExitError, "file witness not updated: %v", err)
+		}
+		witnessed = fmt.Sprintf("updated the file witness %s to the %d files at %s", o.witness, len(tip), short(l.Ref.Tip))
 	}
 	also := []string{"binder " + l.Binder().String() + pinNote(l)}
 	if since != "" {
 		also = append(also, "contains "+short(since))
 	}
+	if o.witness != "" {
+		also = append(also, "holds every file the witness lists")
+	}
 	if sources != "" {
 		what := "every act's words are in its source"
-		if slices.ContainsFunc(l.Records, func(r act.Record) bool { return r.Act.IsTool() }) {
+		if slices.ContainsFunc(l.Records, func(r act.Record) bool { return r.Act.IsTool() }) ||
+			slices.ContainsFunc(l.Asides, func(r act.AsideRecord) bool { return r.Aside.IsTool() }) {
 			what = "every act's words, or tool's report, are in its source"
+		}
+		if len(l.Asides) > 0 {
+			what = strings.Replace(what, "every act's", "every act's and set-aside's", 1)
 		}
 		also = append(also, what)
 	}
@@ -520,9 +604,46 @@ func (a *app) verify(args []string) error {
 	if trust.Rules != nil {
 		signed += " within the signer rules"
 	}
-	a.printf("verified %d act%s on %s at %s: %s, history only adds; %s\n",
-		len(l.Records), plural(len(l.Records), "", "s"), l.Ref.Name, short(l.Ref.Tip), signed, strings.Join(also, "; "))
+	asides := ""
+	if n := len(l.Asides); n > 0 {
+		asides = fmt.Sprintf(" and %d set-aside%s (%d file%s set aside)", n, plural(n, "", "s"), len(l.SetAside), plural(len(l.SetAside), "", "s"))
+	}
+	a.printf("verified %d act%s%s on %s at %s: %s, history only adds; %s\n",
+		len(l.Records), plural(len(l.Records), "", "s"), asides, l.Ref.Name, short(l.Ref.Tip), signed, strings.Join(also, "; "))
+	if witnessed != "" {
+		a.printf("%s\n", witnessed)
+	}
+	a.listSetAside(l.SetAside)
 	return nil
+}
+
+// verification reads the ledger and finds every problem verify reports but
+// the sources': the reader's, every record left out, a history that does not
+// only add, and with since, a rewind past it.
+func (a *app) verification(rd *reader, since string) (*ledger.Ledger, ledger.Trust, []ledger.Problem, error) {
+	l, trust, err := rd.ledger()
+	if err != nil {
+		return nil, trust, nil, err
+	}
+	problems := slices.Clone(l.Problems)
+	// verify leaves nothing out: a record the signer list or rules would leave
+	// out of an answer is one nobody may make.
+	for _, out := range l.LeftOut {
+		problems = append(problems, ledger.Problem{Path: out.Path, Detail: out.Detail})
+	}
+	history, err := ledger.AppendOnly(a.repo, l.Ref.Tip)
+	if err != nil {
+		return nil, trust, nil, err
+	}
+	problems = append(problems, history...)
+	if since != "" {
+		w, err := ledger.Witness(a.repo, since, l.Ref.Tip)
+		if err != nil {
+			return nil, trust, nil, err
+		}
+		problems = append(problems, w...)
+	}
+	return l, trust, problems, nil
 }
 
 // pinNote says how the ledger came to read as its binder.
@@ -578,22 +699,46 @@ func (a *app) why(args []string) error {
 		now = s.Unhashable
 	}
 	a.printf("%s: %s at %s (%s)\n", s.Entry, s.Word(), short(commit), now)
-	for _, r := range s.Acts {
+	// The acts set aside on the entry are part of its history, marked, with
+	// the record that set each aside; a set-aside file that is not an act writ
+	// wrote is listed after.
+	history := slices.Clone(s.Acts)
+	asideOf := map[string]act.AsideRecord{}
+	var other []ledger.SetAside
+	for _, x := range l.SetAsideOn(id) {
+		if x.Act == nil {
+			other = append(other, x)
+			continue
+		}
+		history = append(history, *x.Act)
+		asideOf[x.Path] = x.By
+	}
+	ledger.Order(history)
+	for _, r := range history {
 		what := ledger.Participle(r.Act.Verb) + " " + shortHash(r.Act.Hash) + " by " + r.Act.BinderOf()
 		if r.Act.Kind == act.Retire {
 			what = "released"
 		}
-		a.printf("\n%s  %s  act %s\n", r.Act.At, what, short(r.ID()))
+		by, aside := asideOf[r.Act.Path()]
+		mark := ""
+		if aside {
+			mark = ", set aside"
+		}
+		a.printf("\n%s  %s  act %s%s\n", r.Act.At, what, short(r.ID()), mark)
 		a.printf("  by %s, recorded by %s, at commit %s\n", r.Act.Who(), r.Act.RecordedBy, short(r.Act.AtCommit))
 		if r.Act.IsTool() {
 			a.printf("  result: %q\n  report: %s\n  source: %s\n", r.Act.Result, r.Act.Report, r.Act.Source)
-			continue
+		} else {
+			a.printf("  words: %q\n  source: %s\n", r.Act.Words, r.Act.Source)
 		}
-		a.printf("  words: %q\n  source: %s\n", r.Act.Words, r.Act.Source)
+		if aside {
+			a.asideBy(by, "  ")
+		}
 	}
-	if len(s.Acts) == 0 {
+	if len(history) == 0 {
 		a.printf("no act names it\n")
 	}
+	a.listSetAside(other)
 	a.leftOut(l.LeftOutOn(id))
 	for _, p := range l.Problems {
 		a.printf("! %s\n", p)

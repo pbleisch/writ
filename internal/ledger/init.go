@@ -140,6 +140,9 @@ func Init(o InitOptions) (*InitResult, error) {
 		if !trust.Signers.Lists(pub, o.As) {
 			return nil, fmt.Errorf("%s does not list key %s for %s", o.Signers, sshsig.Fingerprint(pub), o.As)
 		}
+		if r := trust.Signers.Retired(pub); r != nil {
+			return nil, fmt.Errorf("%s retires key %s (its record set is %s), so nothing it signs from now on would count; make the writer with a key the list has not retired", o.Signers, sshsig.Fingerprint(pub), r.File)
+		}
 	}
 	if o.Rules != "" {
 		if rulesFile, err = filepath.Abs(o.Rules); err != nil {
@@ -229,7 +232,8 @@ func Init(o InitOptions) (*InitResult, error) {
 		if want.IsZero() {
 			want = ids.Corpus
 		}
-		pin, err := SignPin(cfg, act.Pin{V: act.PinVersion, Binder: want.String(), At: clock(o.Now), RecordedBy: cfg.As}, trust)
+		at, _ := Stamp(clock(o.Now), nil) // a new ledger: nothing to stamp after
+		pin, err := SignPin(cfg, act.Pin{V: act.PinVersion, Binder: want.String(), At: at, RecordedBy: cfg.As}, trust)
 		if err != nil {
 			return nil, err
 		}
@@ -266,16 +270,26 @@ func Init(o InitOptions) (*InitResult, error) {
 	// as the later.
 	seen := slices.Clone(l.Pins)
 	l.Admit(trust)
+	seen = slices.DeleteFunc(seen, func(p act.PinRecord) bool {
+		return slices.ContainsFunc(l.SetAside, func(s SetAside) bool { return s.Path == p.Pin.Path() })
+	})
 	if len(seen) > 0 && len(l.Pins) == 0 {
+		// A pin that fails verification is the cause whether or not there
+		// are rules; only a pin the rules leave out is theirs.
+		for _, p := range l.Problems {
+			if pinPath.MatchString(p.Path) {
+				return nil, refused("no pin on the ledger verifies here, so its binder is unknown: %s", p)
+			}
+		}
 		return nil, refused("the signer rules leave out every pin on the ledger, so its binder is unknown here; name who may pin on a pin line")
 	}
 	res.Binder = l.Binder()
 	if o.Binder.IsZero() || o.Binder == res.Binder {
 		return res, nil
 	}
-	at := clock(o.Now)
-	if n := len(seen); n > 0 && at <= seen[n-1].Pin.At {
-		at = seen[n-1].Pin.Time().Add(time.Second).Format(act.TimeFormat)
+	at, err := Stamp(clock(o.Now), DatedPins(seen))
+	if err != nil {
+		return res, refused("refusing to pin: %v", err)
 	}
 	pin, err := SignPin(cfg, act.Pin{V: act.PinVersion, Binder: o.Binder.String(), At: at, RecordedBy: cfg.As}, trust)
 	if err != nil {
@@ -291,11 +305,12 @@ func Init(o InitOptions) (*InitResult, error) {
 	return res, nil
 }
 
-func clock(now func() time.Time) string {
+// clock reads now, or the system clock when now is nil.
+func clock(now func() time.Time) time.Time {
 	if now == nil {
-		now = time.Now
+		return time.Now()
 	}
-	return now().UTC().Truncate(time.Second).Format(act.TimeFormat)
+	return now()
 }
 
 // SignPin signs a pin with the configured key and checks the result with

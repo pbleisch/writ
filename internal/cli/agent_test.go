@@ -28,7 +28,7 @@ func TestAgentGuide(t *testing.T) {
 			t.Errorf("the exit-code section does not explain %d:\n%s", code, section)
 		}
 	}
-	for _, s := range []string{"--words", "--source", "--at", "kind>:<slug>", "NEVER", "--result", "--report", "--rules", "--by"} {
+	for _, s := range []string{"--words", "--source", "--at", "kind>:<slug>", "NEVER", "--result", "--report", "--rules", "--by", "set-aside", "recover"} {
 		if !strings.Contains(guide, s) {
 			t.Errorf("the guide does not mention %s", s)
 		}
