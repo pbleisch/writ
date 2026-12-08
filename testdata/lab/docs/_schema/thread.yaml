@@ -1,0 +1,43 @@
+type: thread
+label: Thread
+description: >-
+  Bookkeeping for one lasting aim: what was wanted, tried, learned and decided
+  toward it, linked in one place. It has no standing and commits nobody.
+icon: "🧵"
+
+# Nothing binds. A thread is a record, not a commitment, so there is nothing
+# to approve in it and nothing to key an approval to. What commits work toward
+# it is a deliverable, approved on its own. See docs/decision/0003.
+hash: []
+
+# There is no status field. The state is derived on read:
+#
+#   open      none of the below holds
+#   building  an approved deliverable whose own links say it serves this
+#             thread has no result yet
+#   resting   the newest line in the log is a rest
+#   dropped   the newest line in the log is a drop
+fields:
+  aim:
+    type: string
+    required: true
+    description: "The aim, in one or two sentences."
+  why:
+    type: string
+    description: "Why it matters."
+  know_by:
+    type: list
+    description: "How anyone would know it got better: one to three signs."
+  open_questions:
+    type: list
+    description: "What is undecided. A question that changes a deliverable is answered before it is approved."
+  comes_back_when:
+    type: string
+    description: "For a resting or dropped thread: what would make it wanted again."
+
+# The log is dated lines, newest first. References names material outside
+# this corpus by path or URL; inside the corpus, a citation is a `cites` link.
+body: [log, references]
+
+links:
+  allowed_relations: [cites, about]

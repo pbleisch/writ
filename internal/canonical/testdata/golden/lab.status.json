@@ -1,0 +1,85 @@
+{
+  "schema": "kept/v1",
+  "verb": "status",
+  "kept": "dev",
+  "at": "2026-12-08T00:51:54.021326Z",
+  "exit": 0,
+  "artifacts": [
+    {
+      "id": "decision:0001-notes-live-in-a-corpus",
+      "type": "decision",
+      "title": "0001 - The feeder project's notes live in a corpus",
+      "statement": "The feeder project's threads, deliverables, decisions and documents live in docs/ as one file per entry, each kind under a schema in docs/_schema. A new kind gets a schema before its first entry.",
+      "standing": {
+        "state": "unratified",
+        "reason": "never",
+        "attention": true,
+        "hash": "sha256:a29d71e269c902fdec0ba14b04eb88732864058019b604252a76825235f75c79",
+        "norm": 1
+      }
+    },
+    {
+      "id": "decision:0003-work-is-committed-through-a-deliverable",
+      "type": "decision",
+      "title": "0003 - Work is committed through a deliverable",
+      "statement": "Work on a thread is committed by approving a deliverable: what to build, the checks that say it succeeded, what is out of scope and where it stops. Desires and documents shape the work without committing anyone.",
+      "standing": {
+        "state": "unratified",
+        "reason": "never",
+        "attention": true,
+        "hash": "sha256:1b6b9847d25f9b87f50bcf167515a51753a4402ca333683e0e22d5ae8217633e",
+        "norm": 1
+      }
+    },
+    {
+      "id": "deliverable:lab-feeder-step-one",
+      "type": "deliverable",
+      "title": "Feeder step 1, a page that names each visitor",
+      "statement": "Build a page that names each bird at the feeder, on real data.",
+      "standing": {
+        "state": "unratified",
+        "reason": "never",
+        "attention": true,
+        "hash": "sha256:857008ce09fe04fb60aa37056f0f4b369fcf443543191d40b1fa7a9c03d9ce01",
+        "norm": 1
+      }
+    },
+    {
+      "id": "document:model",
+      "type": "document",
+      "title": "How the feeder project works",
+      "standing": {
+        "state": "unratified",
+        "reason": "unbinding",
+        "attention": false
+      }
+    },
+    {
+      "id": "thread:feeder-demoable",
+      "type": "thread",
+      "title": "Feeder, demoable",
+      "standing": {
+        "state": "unratified",
+        "reason": "unbinding",
+        "attention": false
+      }
+    }
+  ],
+  "summary": {
+    "unevaluated": 5
+  },
+  "problems": [
+    {
+      "kind": "broken-link",
+      "path": "decision/0003-work-is-committed-through-a-deliverable.md",
+      "id": "decision:0003-work-is-committed-through-a-deliverable",
+      "detail": "the frontmatter link to decision:0002-a-thread-is-bookkeeping names no artifact"
+    },
+    {
+      "kind": "broken-link",
+      "path": "thread/feeder-demoable.md",
+      "id": "thread:feeder-demoable",
+      "detail": "the frontmatter link to thread:camera-mount names no artifact"
+    }
+  ]
+}

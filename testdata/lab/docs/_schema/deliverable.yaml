@@ -1,0 +1,48 @@
+type: deliverable
+label: Deliverable
+description: >-
+  A bounded commitment, approved once: what to build, the checks that say it
+  succeeded, what is out of scope, and where it stops. Kept's promise is
+  checked on a cadence for as long as it stands; a deliverable ends at its
+  stopping point.
+icon: "📦"
+
+# What the approval covers. Change any of these after approval and the approval
+# no longer covers the new wording: write a new deliverable that supersedes
+# this one and ask again. See docs/decision/0003.
+hash: [statement, checks, out_of_scope, stopping_point]
+
+# There is no status field. A deliverable with no grant on the ledger is
+# proposed; with one, approved; with `result`, finished.
+fields:
+  statement:
+    type: string
+    required: true
+    description: "What to build, in one line."
+  checks:
+    type: list
+    required: true
+    description: >-
+      The checks that define success. Each names what runs it and the bar it
+      must meet. None is written by the worker who builds it: a test the
+      approver named, a measurement, a gate, or a person looking.
+  out_of_scope:
+    type: list
+    required: true
+    description: "What this does not include, named so nobody builds it by accident."
+  stopping_point:
+    type: string
+    required: true
+    description: "Where the work stops and comes back to the approver, even if every check passes earlier."
+  result:
+    type: string
+    description: "Written at the stopping point: each check's value, its bar, and pass or fail."
+
+# The context says why this slice and not another; the plan is the worker's
+# own and binds nothing.
+body: [context]
+
+# A deliverable serves exactly the thread it was shaped from. It realizes a
+# desire when it is the commitment that desire became.
+links:
+  allowed_relations: [serves, realizes, cites, supersedes]

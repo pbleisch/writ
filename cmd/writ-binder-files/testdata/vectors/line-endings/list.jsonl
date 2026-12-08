@@ -1,0 +1,4 @@
+{"id":"file:bom.txt","path":"bom.txt","hash":"sha256:c3f9c8c283a2b1f2f1896f27a01cbe3cddc0c9d93f752e4639035a0f5b36f6e8"}
+{"id":"file:cr.txt","path":"cr.txt","hash":"sha256:c3f9c8c283a2b1f2f1896f27a01cbe3cddc0c9d93f752e4639035a0f5b36f6e8"}
+{"id":"file:crlf.txt","path":"crlf.txt","hash":"sha256:c3f9c8c283a2b1f2f1896f27a01cbe3cddc0c9d93f752e4639035a0f5b36f6e8"}
+{"id":"file:lf.txt","path":"lf.txt","hash":"sha256:c3f9c8c283a2b1f2f1896f27a01cbe3cddc0c9d93f752e4639035a0f5b36f6e8"}

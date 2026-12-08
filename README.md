@@ -1,0 +1,374 @@
+# writ
+
+writ records a person's decisions about the plans and rules kept in a git
+repository, and says which of them still stand. Each decision is an act:
+signed, append-only, and kept on its own branch of the same repository.
+
+writ records three acts:
+
+- **approve** or **ratify** an entry: a grant, keyed to the entry's binding
+  hash at a commit;
+- **release** it: a retire, which ends every grant on the entry.
+
+Each act names the entry, the verb, its binding hash and the binder that
+computed it, the commit, when it happened, the person's exact words and where
+they were said. Edit what binds after a grant and the grant no longer matches:
+standing is derived on read, never stored in the entry. A merge gate or CI job
+asks `writ check` whether the entry it is about to land on is still the one
+that was approved.
+
+More than one key can vouch. Besides the agent that records a person's acts,
+a tool such as a security scanner or a test runner can hold a key and record
+its own verdict on what it checked, carrying the tool, its result and a digest
+of its report in place of words. A gate's signer rules say whose acts count on
+which kinds, and one `writ check` can require several vouchers at once (see
+"Several vouchers").
+
+A person is not the only possible voucher. A tool such as a security scanner
+can hold its own key and ratify what it checked, recording its name and
+version, its result and a digest of its report in place of words, and a gate
+can require several vouchers at one commit (see "Several vouchers").
+
+What an entry is, and which of its bytes bind, is a **binder**'s answer, not
+writ's. A binder answers one question: for this id at this commit, what is the
+binding hash, why can it not be bound, or is there no such entry. Any
+executable named `writ-binder-<name>` that speaks the protocol is a binder;
+`writ-binder-files`, built from this repository, approves plain files byte for
+byte. The ledger pins the binder its readers must use. See
+[docs/design.md](docs/design.md).
+
+## Binds corpus entries by default
+
+The default binder, `corpus@1`, is built in and binds
+[corpus](https://github.com/pbleisch/corpus) entries: a tree of typed markdown
+files, `docs/_schema/<type>.yaml` and one file per entry, whose schemas say
+which fields bind. It computes corpus's `norm:1` binding hash, the same bytes
+`corpus hash` prints, so a decision, policy or deliverable written with corpus
+can be approved with writ, and editing a field that binds ends the approval
+while editing the rest does not.
+
+## Status
+
+Version 0.1.0. The on-branch formats (act version 2, pin version 1) and
+`corpus@1`'s hash are fixed within their versions: a change to either is a new
+version, and old acts keep verifying. The command line may still change.
+
+## Driving writ from a script or agent
+
+writ is meant to be driven by a script, an agent factory or a trusted agent.
+Run `writ agent` for its instructions to them, in plain text that ships with
+the binary: the roles, how to record a decision faithfully, every exit code and
+what to do on each, the id syntax, and what never to do.
+
+## Install
+
+writ needs Go 1.26 or later to build.
+
+```sh
+go install github.com/pbleisch/writ/cmd/writ@latest
+go install github.com/pbleisch/writ/cmd/writ-binder-files@latest   # the example binder, optional
+```
+
+Or from a clone:
+
+```sh
+CGO_ENABLED=0 go build -o writ ./cmd/writ
+```
+
+One static binary. Readers need only it, `git`, and the pinned binder when it
+is not built in. The writer also needs `ssh-keygen` (OpenSSH 8.1 or later) to
+sign; verification is built in.
+
+## Quick start
+
+This runs in an empty directory with `writ`, `git` and `ssh-keygen` on `PATH`
+and a clone of this repository at `$WRIT_SRC`. It uses the invented corpus in
+`testdata/lab` and a local bare repository standing in for the forge.
+
+```sh
+# A corpus repository and its forge.
+git init -q --bare -b main forge.git
+git init -q -b main corpus
+cp -R "$WRIT_SRC/testdata/lab/docs" corpus/docs
+git -C corpus add -A
+git -C corpus commit -q -m "a corpus"
+git -C corpus remote add origin "file://$PWD/forge.git"
+git -C corpus push -q origin main
+
+# The writer's signing key, and the signer list readers check acts against.
+ssh-keygen -q -t ed25519 -N "" -C trusted-agent -f signing-key
+echo "trusted-agent $(cat signing-key.pub)" > signers
+
+# The writer clone, and one approval recorded from it.
+writ init --corpus "file://$PWD/forge.git" --dir writer \
+  --key signing-key --as trusted-agent --by "Alex" --signers signers
+writ -C writer approve deliverable:lab-feeder-step-one \
+  --words "yes, approve step 1 as written" --source chat:2026-12-07
+
+# Any clone reads it.
+git -C corpus fetch -q
+writ -C corpus status --signers signers
+writ -C corpus check deliverable:lab-feeder-step-one --at HEAD --signers signers
+```
+
+`status` lists the deliverable as `approved` and `check` exits 0. Now edit a
+line that binds, one of the deliverable's own statement:
+
+```sh
+sed -i.bak 's/on real data/on sample data/' corpus/docs/deliverable/lab-feeder-step-one.md
+git -C corpus commit -q -am "loosen step 1"
+writ -C corpus status --signers signers   # edited since approval, exit 1
+writ -C corpus check deliverable:lab-feeder-step-one --at HEAD --signers signers   # exit 10
+writ -C corpus why deliverable:lab-feeder-step-one
+```
+
+Revert the edit and the approval stands again, with no new act. An edit to the
+deliverable's `## Plan` section, which its schema does not bind, never changes
+its standing.
+
+## Where acts live
+
+On an orphan branch named `writ` in the corpus's own repository: one file per
+act, `acts/<year>/<id>.json`, where the id is the SHA-256 of the signed act,
+and the signed binder pin, `pins/<id>.json`. A plain `git clone` or
+`git fetch` brings it, and nothing is configured in any clone. Readers read the local `writ` branch or `origin/writ`, whichever contains
+the other.
+
+Each signer records acts from a writer clone `writ init` makes for it, in a
+directory only that writer can reach and never in a repository a task agent
+works in, and pushes each act as it records it. Most ledgers have one: the
+agent that records a person's acts. The forge should protect the branch: a
+push allowlist of the writers' deploy keys only, force push off.
+
+## Writer
+
+```sh
+writ init --corpus ssh://git@forge.example/team/plans.git --dir ~/writ/plans \
+  --key ~/writ/keys/signing --as trusted-agent --by "Alex" \
+  --signers ~/writ/signers \
+  --push-key ~/writ/keys/plans-deploy --binder corpus@1
+```
+
+`init` clones the corpus (no checkout), checks the key signs and verifies,
+creates the `writ` branch on the forge or adopts the existing one, and writes
+its configuration to `.git/writ/config.json` in that clone. It writes nothing
+to the corpus's own branches. `--as` is the principal the key is listed under on
+signer lists; `--by` is the person whose acts these are, and
+`--tool "<name> <version>"` in its place makes a tool's writer (see "Several
+vouchers"). `--rules` gives the writer the gate's signer rules: it reads the
+ledger by them and refuses an act they would leave out. `--push-key` sets the
+clone's `core.sshCommand` so it fetches and pushes with that key alone: that
+ssh reads no ssh config file and offers no agent identities.
+
+`--binder` pins the binder, signed, on the `writ` branch: `corpus@1` by default
+on a new ledger. On an existing ledger it keeps the pin unless `--binder` names
+another, which adds a new pin; every entry granted under the old binder then
+reads as edited since its grant until it is granted again. init refuses a
+binder it cannot open. With `corpus@1`, `--root` defaults to `docs` when
+`docs/_schema` exists, else the repository root.
+
+```sh
+writ -C ~/writ/plans approve deliverable:feeder-step-one \
+  --words "yes, approve step 1 as written" --source chat:2026-12-07
+writ -C ~/writ/plans ratify decision:0001-notes-live-in-a-corpus \
+  --words "..." --source decision:0001
+writ -C ~/writ/plans release deliverable:feeder-step-one --words "..." --source ...
+writ -C ~/writ/plans sync
+```
+
+Every write first syncs with the forge, asks the pinned binder for the hash at
+`--at` (default: the forge's `main` tip, never a working tree), refuses an
+entry the binder cannot bind (for `corpus@1`, a kind whose schema says
+`hash: []` or that has no schema), signs the act with
+`ssh-keygen -Y sign -n writ-act@v1`, verifies it, commits one file, and pushes.
+The act records the verb, so readers show an approved entry as approved and a
+ratified one as ratified. Approving content this writer's signer has already
+approved records nothing.
+
+writ refuses to record anywhere but the configured clone: not in another clone,
+not in a linked worktree of it, not in a copy of it. That is a guard rail; the
+forge's allowlist is the fence.
+
+If a push is lost because the forge moved, writ fetches, re-creates its own
+unpublished act commits on the new tip and pushes again, never forcing. If the forge
+lacks acts this clone had already published (a rewind), it commits the union of
+both tips and says so. Two files at one path with different bytes are refused,
+never merged. An act recorded but not pushed is reported (exit 5) until
+`writ sync` publishes it.
+
+## Readers
+
+```sh
+writ status [--at <commit>] [--signers <file> [--rules <file>]] [--json]
+writ check <entry> [--by <principal>]... [<entry> ...] --at <commit> --signers <file> [--rules <file>]
+writ verify --signers <file> [--rules <file>] [--since <commit>] [--sources <dir>]
+writ why <entry> [--at <commit>] [--signers <file> [--rules <file>]]
+writ hash <entry> [--at <commit>]
+```
+
+- `status`: standing for every entry the binder can bind, plus anything an act
+  names. An entry reads not granted, approved or ratified (in the verb its grant
+  was made with), edited since approval or ratification, or released. A granted
+  entry the binder no longer holds keeps its standing and says so.
+- `check`: the gate's question. Is a grant in force whose hash equals this
+  entry's hash at this commit? The first line of output says why. Given
+  several entries, it passes only when every one does (see "Several
+  vouchers").
+- `verify`: every act is well formed and signed by a key the signer list names
+  for the act's `recorded_by`; every ledger commit only adds files; with
+  `--since`, the ledger still contains a tip verified before (a rewind witness);
+  with `--sources`, each act's words appear in the capture its source names,
+  and each tool's report hashes to the digest its act recorded.
+- `why`: every act on one entry, oldest first, with words and source, or for a
+  tool's act, the tool, its result, its report and source.
+- `hash`: the entry's binding hash, from the pinned binder.
+
+An entry is `kind:slug`, or a bare slug when exactly one kind answers to it.
+
+Reader flags: `--branch writ`, `--remote origin`, `--ledger <rev>` to read a
+specific revision as the ledger, and for `corpus@1` only, `--root <dir>`.
+
+Every reader runs the binder the ledger pins: built in, or
+`writ-binder-<name>` on `PATH`. A binder that is missing, describes itself as
+another name or version, or prints an answer that breaks the contract is an
+error (exit 2), never a pass.
+
+The signer list is ssh-keygen's allowed-signers format. writ reads exact
+principals and the `namespaces="..."` option, and refuses every other option
+(`cert-authority`, `valid-after`, `valid-before`) and principal patterns rather
+than read them as something looser.
+
+`verify --sources <dir>` maps a source `scheme:path` to the file
+`<dir>/scheme/path` (and a source with no scheme to `<dir>/path`). Words match
+verbatim up to whitespace, so a wrapped capture still matches. A tool's source
+is its report, and must hash to the act's `report`.
+
+### In CI
+
+Depth 1 is enough, because every signature is on the record, not the history:
+
+```sh
+git fetch --depth 1 "$SERVER/$REPO.git" refs/heads/writ:refs/heads/writ
+writ verify --signers <signer list>
+writ status --at "$SHA" --signers <signer list>
+```
+
+With several vouchers, pass `--rules <signer rules>` to both, with the rules
+that cover every signer of the ledger. Forget the fetch and every reader exits
+3, never 0. `--since` needs the
+ledger's history, so the gate, which keeps the last tip it verified, runs it
+from a full clone.
+
+## Binders
+
+```sh
+writ binder test [--binder <name>@<version>] [--at <commit>] [--vectors <dir>]
+writ binder corpus describe
+writ binder corpus list [--root <dir>] <git-dir> <commit>
+writ binder corpus bind [--root <dir>] <git-dir> <commit> <id>
+```
+
+- `binder test`: the conformance test, for the pinned binder or the one
+  named. It describes itself as named; `list` follows the protocol (ids pass
+  writ's syntax, hashes are `sha256:<64 hex>`, no id twice); two runs print the
+  same bytes; a checkout of the commit with every file changed lists the same;
+  `bind` agrees with `list` and exits 3 for an entry it does not hold; and each
+  golden vector in `--vectors` passes. Exit 4 when a check fails.
+- `binder corpus`: the built-in `corpus@1`, served over the protocol an
+  external binder speaks. It is the reference implementation, and an external
+  binder can wrap it.
+
+An external binder is an executable named `writ-binder-<name>`:
+
+```text
+describe                        -> {"binder":"<name>","version":N}
+list <git-dir> <commit>         -> per line {"id","path","hash"} or {"id","path","unbindable"},
+                                   plus {"problem","detail"} for what is not an entry
+bind <git-dir> <commit> <id>    -> one such line; exit 3 = no such entry
+```
+
+It reads the commit with `git ls-tree` and `git cat-file`, never a working
+tree, and is deterministic. `cmd/writ-binder-files` is the worked example:
+every regular file is an entry `file:<path>`, hashed as the SHA-256 of its
+bytes with line endings and a byte-order mark normalized. The full contract is
+in [docs/design.md](docs/design.md), "The binder contract".
+
+## Several vouchers
+
+A gate keeps signer rules beside its signer list and passes them as
+`--rules`: whose acts count, on which kinds, and which signers are tools.
+
+```text
+# gate/rules
+kind     deliverable   trusted-agent
+kind     scan          scanner
+default  trusted-agent
+tool     scanner
+```
+
+`kind` names the signers of one kind, `default` those of every kind no `kind`
+line names, `tool` the signers that are tools, and an optional `pin` line the
+signers whose binder pins count (without one, any principal named here that is
+not a tool). Each key vouches only for what it owns: here the owner's agent
+cannot ratify a scan, and the scanner cannot approve a deliverable.
+
+A tool records from its own writer clone, and records its result and report,
+never words:
+
+```sh
+writ init --corpus ssh://git@forge.example/team/plans.git --dir /ci/ledger \
+  --key /ci/keys/scanner --as scanner --tool "trivy 0.58.1" \
+  --signers gate/signers --rules gate/rules --push-key /ci/keys/ledger-deploy
+writ -C /ci/ledger ratify scan:9f3c2e1 --at "$SHA" \
+  --result "clean: 0 findings at HIGH or above" --report scan.json \
+  --source ci:scans/9f3c2e1.json
+```
+
+The merge gate requires both vouchers in one command, with one exit code:
+
+```sh
+writ check deliverable:search-v1 scan:9f3c2e1 --at "$SHA" \
+  --signers gate/signers --rules gate/rules
+```
+
+`--by <principal>` after an entry requires that signer's own grant on it, and
+given twice lets two signers co-sign one entry. Under `--rules`, an act by a
+signer the gate does not trust, or one outside its rules, is left out: listed,
+never counted, failing nothing. A forgery of a signer the list names still
+fails the ledger, and `verify --rules` reports every act the rules would leave
+out. Without `--rules`, every reader is as strict as before, and refuses a
+tool's act. Once a tool records, re-run `writ init` for the owner's writer with
+`--rules` too. The full design is in [docs/design.md](docs/design.md),
+"Several vouchers".
+
+## Exit codes
+
+| Code | Meaning |
+|---|---|
+| 0 | ok |
+| 1 | `status`: something granted was edited since its grant |
+| 2 | error: bad usage, or writ could not read what it needed, including a pinned binder that is missing, misnamed or breaks its contract |
+| 3 | no ledger in this repository (never reported as an empty one) |
+| 4 | the ledger fails verification: a malformed act or pin, a bad or unlisted signature, a history that edits or removes an act, a rewind, words missing from their source or a report that does not match; a tool's act read without `--rules`; under `--rules`, every pin left out, and for `verify`, any act the rules leave out; or `binder test` found a check the binder fails |
+| 5 | a write refused: outside the writer clone, an entry the binder cannot bind, nothing in force to release, an act not published, an act the writer's own signer rules would leave out, a binder init cannot open, init rules that leave out every pin, a tool's writer with no ledger to adopt |
+| 10 | `check`: no grant in force for an entry as it is |
+
+A gate should read 0 as a pass, 10 as a fail and anything else as no result.
+
+## Development
+
+```sh
+go test ./...
+golangci-lint run ./...
+```
+
+The end-to-end tests in `internal/cli` build a lab corpus from
+`testdata/lab` (an invented corpus with a few kinds and entries), push it to a
+local `file://` forge, and run the design's checks against it, with `corpus@1` and
+with `writ-binder-files`, which they build. They need `git` and `ssh-keygen`.
+`internal/canonical/testdata/golden` holds kept's own outputs; see its README.
+`internal/corpusbinder` holds `corpus@1` to them through the binder seam.
+
+## Licence
+
+MIT. See [LICENSE](LICENSE).

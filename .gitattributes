@@ -1,0 +1,2 @@
+# Golden vectors are bytes: never convert their line endings.
+cmd/writ-binder-files/testdata/** -text
