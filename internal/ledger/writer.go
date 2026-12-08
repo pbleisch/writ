@@ -163,9 +163,11 @@ func (w *Writer) trackingRef() string {
 }
 
 // Fetch brings the remote's branches, the ledger branch included, into their
-// remote-tracking refs. It never writes a local branch.
+// remote-tracking refs, and drops the tracking ref of a branch the remote no
+// longer has, so a ledger the forge lost is never taken for one it holds. It
+// never writes a local branch.
 func (w *Writer) Fetch() error {
-	_, err := w.Repo.Run("fetch", "--quiet", w.Cfg.Remote,
+	_, err := w.Repo.Run("fetch", "--quiet", "--prune", w.Cfg.Remote,
 		"+refs/heads/*:refs/remotes/"+w.Cfg.Remote+"/*")
 	return err
 }
@@ -288,6 +290,9 @@ type SyncResult struct {
 	// Rewound is set when the forge's tip no longer contains the tip this
 	// clone last fetched: someone moved the ledger backwards or sideways.
 	Rewound bool
+	// Lost is set when the forge no longer has the ledger branch at all,
+	// though this clone had fetched it. The push re-publishes it.
+	Lost bool
 }
 
 // maxAttempts bounds how often a lost push is retried. Each signer has one
@@ -313,6 +318,13 @@ func (w *Writer) Sync() (SyncResult, error) {
 		}
 		if err := w.Fetch(); err != nil {
 			return res, err
+		}
+		if before != "" {
+			after, err := w.Repo.RefCommit(w.trackingRef())
+			if err != nil {
+				return res, err
+			}
+			res.Lost = res.Lost || after == ""
 		}
 		if err := w.reconcile(before, &res); err != nil {
 			return res, err

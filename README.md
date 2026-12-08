@@ -192,9 +192,14 @@ forge's allowlist is the fence.
 If a push is lost because the forge moved, writ fetches, re-creates its own
 unpublished act commits on the new tip and pushes again, never forcing. If the forge
 lacks acts this clone had already published (a rewind), it commits the union of
-both tips and says so. Two files at one path with different bytes are refused,
-never merged. An act recorded but not pushed is reported (exit 5) until
-`writ sync` publishes it.
+both tips and says so; if the forge lost the ledger branch altogether, it
+pushes the ledger this clone holds and says so. Two files at one path with
+different bytes are refused, never merged. An act recorded but not pushed is
+reported (exit 5) until `writ sync` publishes it.
+
+Each act is stamped one second after every act on the ledger when that is
+later than the writer's clock. writ refuses (exit 5) to stamp an act more than
+a day past its clock, and names the act that dates the ledger that far ahead.
 
 ## Readers
 
@@ -255,9 +260,16 @@ writ status --at "$SHA" --signers <signer list>
 
 With several vouchers, pass `--rules <signer rules>` to both, with the rules
 that cover every signer of the ledger. Forget the fetch and every reader exits
-3, never 0. `--since` needs the
-ledger's history, so the gate, which keeps the last tip it verified, runs it
-from a full clone.
+3, never 0.
+
+This setup does not notice a rewind. Anyone who can force the ledger branch
+back, or rewrite it, can drop acts, and a dropped release puts the grant it
+ended back in force: `check`, `status` and `verify` without `--since` read
+only the tip, and pass. Today the only way to detect it is
+`writ verify --since <the last tip this gate verified>`, run from a clone with
+the ledger's full history (at depth 1 it exits 4 because the old tip is not in
+the clone, so it cannot tell a rewind from a new ledger). The gate keeps that
+tip between runs.
 
 ## Binders
 
@@ -350,7 +362,7 @@ tool's act. Once a tool records, re-run `writ init` for the owner's writer with
 | 2 | error: bad usage, or writ could not read what it needed, including a pinned binder that is missing, misnamed or breaks its contract |
 | 3 | no ledger in this repository (never reported as an empty one) |
 | 4 | the ledger fails verification: a malformed act or pin, a bad or unlisted signature, a history that edits or removes an act, a rewind, words missing from their source or a report that does not match; a tool's act read without `--rules`; under `--rules`, every pin left out, and for `verify`, any act the rules leave out; or `binder test` found a check the binder fails |
-| 5 | a write refused: outside the writer clone, an entry the binder cannot bind, nothing in force to release, an act not published, an act the writer's own signer rules would leave out, a binder init cannot open, init rules that leave out every pin, a tool's writer with no ledger to adopt |
+| 5 | a write refused: outside the writer clone, an entry the binder cannot bind, nothing in force to release, an act not published, an act the writer's own signer rules would leave out, an act or pin that would be stamped more than a day past the writer's clock, a binder init cannot open, a ledger on which init counts no pin (its signer list fails every pin, or its rules leave them all out), a tool's writer with no ledger to adopt |
 | 10 | `check`: no grant in force for an entry as it is |
 
 A gate should read 0 as a pass, 10 as a fail and anything else as no result.

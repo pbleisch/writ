@@ -298,8 +298,12 @@ its content produces now. A hash in the set counts only together with the
 binder that computed it. Reverting an edit restores standing without a new act.
 A granted entry the binder no longer holds keeps standing and is shown absent.
 The writer stamps each act strictly after every act already on the ledger, so
-one writer's acts fold in the order it recorded them. A reader folds only the
-acts it counts (see "Several vouchers").
+one writer's acts fold in the order it recorded them. It refuses to stamp more
+than a day past its own clock, naming the act that dates the ledger that far
+ahead: one act dated far in the future, whether by a wrong clock or planted,
+would otherwise carry every later act with it, and past 9999-12-31T23:59:59Z
+out of the format. A reader folds only the acts it counts (see "Several
+vouchers").
 
 ## Trust
 
