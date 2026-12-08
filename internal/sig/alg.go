@@ -1,7 +1,7 @@
 // Package sig is writ's signature cryptography: the algorithms writ trusts and
-// their status, public keys and their fingerprints, verification, and the seam
-// a signer plugs into. It is the only cryptographic glue writ owns, so every
-// other package signs and verifies through it.
+// their status, public keys and their fingerprints, key files, verification,
+// and the seam a signer plugs into. It is the only cryptographic glue writ
+// owns, so every other package signs and verifies through it.
 //
 // A signature is made over a message under a namespace, writ-act@v1 or
 // writ-recover@v1. The namespace is the FIPS 204 or FIPS 205 context string,
