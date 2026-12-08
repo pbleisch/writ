@@ -187,6 +187,36 @@ func (w *Writer) AppendPin(rec act.PinRecord) (bool, error) {
 	return w.appendFile(rec.Pin.Path(), rec.File(), msg)
 }
 
+// AppendAside commits one set-aside onto the local ledger branch.
+func (w *Writer) AppendAside(rec act.AsideRecord) (bool, error) {
+	a := rec.Aside
+	msg := fmt.Sprintf("set aside %s\n\naside %s, authority %s\nby %s, recorded by %s\nsource %s\n",
+		a.Target, rec.ID(), a.Authority, a.Who(), a.RecordedBy, a.Source)
+	return w.appendFile(a.Path(), rec.File(), msg)
+}
+
+// File reads one file of a ledger tip: nil and no error when the tip has no
+// such path.
+func File(r gitx.Repo, tip, path string) ([]byte, error) {
+	files, err := r.LsTree(tip)
+	if err != nil {
+		return nil, err
+	}
+	for _, f := range files {
+		if f.Path == path {
+			blobs, err := r.ReadBlobs([]string{f.Blob})
+			if err != nil {
+				return nil, err
+			}
+			if blobs[f.Blob] == nil {
+				return []byte{}, nil
+			}
+			return blobs[f.Blob], nil
+		}
+	}
+	return nil, nil
+}
+
 func (w *Writer) appendFile(path string, data []byte, msg string) (bool, error) {
 	tip, err := w.Local()
 	if err != nil {

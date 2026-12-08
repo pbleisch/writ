@@ -205,12 +205,13 @@ func (a *app) record(verb string, args []string) error {
 	}
 	// The act is stamped after every act on the ledger, those this writer's
 	// rules leave out included: a gate that counts them must fold this act
-	// after them.
+	// after them. A file set aside dates nothing.
 	seen := slices.Clone(l.Records)
 	l.Admit(trust)
 	if len(l.Problems) > 0 {
 		return exit(ExitInvalid, "refusing to record onto a ledger that fails verification: %s", l.Problems[0])
 	}
+	seen = withoutSetAside(seen, l)
 	rd := &reader{app: a, cfg: w.Cfg}
 	b, err := rd.binder(l.Binder())
 	if err != nil {
@@ -326,4 +327,11 @@ func sign(cfg *ledger.Config, a act.Act, trust ledger.Trust) (act.Record, error)
 		return act.Record{}, fmt.Errorf("the new act would not count: %s", why)
 	}
 	return rec, nil
+}
+
+// withoutSetAside drops from recs the acts the ledger's set-asides take out.
+func withoutSetAside(recs []act.Record, l *ledger.Ledger) []act.Record {
+	return slices.DeleteFunc(recs, func(r act.Record) bool {
+		return slices.ContainsFunc(l.SetAside, func(s ledger.SetAside) bool { return s.Path == r.Act.Path() })
+	})
 }

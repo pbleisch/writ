@@ -10,7 +10,9 @@ package ledger
 import (
 	"errors"
 	"fmt"
+	"maps"
 	"regexp"
+	"slices"
 	"sort"
 
 	"github.com/pbleisch/writ/internal/act"
@@ -108,23 +110,101 @@ func (p Problem) String() string {
 	return p.Path + ": " + p.Detail
 }
 
-// Ledger is every act and pin on a ledger tip.
+// Ledger is every act, pin and set-aside on a ledger tip.
 type Ledger struct {
 	Ref     Ref
 	Records []act.Record
 	// Pins are the binder pins, oldest first. The last one is in force.
 	Pins []act.PinRecord
-	// Problems are files that are not well-formed acts or pins, or whose
-	// signatures fail the reader's trust. They are left out of every answer
-	// rather than guessed at, and the ledger fails verification.
+	// Asides are the set-asides: after Admit, those the reader counts,
+	// ordered by path.
+	Asides []act.AsideRecord
+	// Problems are files that are not well-formed records, or whose
+	// signatures fail the reader's trust, and set-asides that break their
+	// rules. They are left out of every answer rather than guessed at, and
+	// the ledger fails verification.
 	Problems []Problem
-	// LeftOut are well-formed, intact acts and pins the reader's signer rules
-	// do not count: by a signer the gate does not trust, or by one acting
+	// LeftOut are well-formed, intact records the reader's signer rules do
+	// not count: by a signer the gate does not trust, or by one acting
 	// outside its rules. They change no standing and fail nothing, except
 	// verify, which leaves nothing out.
 	LeftOut []LeftOut
 	// Files are every file at the tip, as a file witness sees them.
 	Files []gitx.TreeFile
+	// SetAside are the files counted set-asides take out of every answer:
+	// whether the reader would have counted them, left them out or found them
+	// a problem, they are none of those now. They stay on the branch.
+	SetAside []SetAside
+
+	// targets holds the bytes of every file a set-aside names that is on the
+	// tip, by path.
+	targets map[string][]byte
+}
+
+// SetAside is a file a counted set-aside takes out of every answer.
+type SetAside struct {
+	Path string
+	// What the file appears to be, and the entry it names when it reads as
+	// an act: shown, never trusted.
+	What  string
+	Entry string
+	// Was is what the reader would have made of it: counted, left out (and
+	// why), or a problem (and why).
+	Was string
+	// Act is the file read as an act, when it is exactly one writ wrote.
+	Act *act.Record
+	// By is the set-aside that takes it out.
+	By act.AsideRecord
+}
+
+func (s SetAside) String() string {
+	return fmt.Sprintf("%s: %s (was %s); set aside by %s", s.Path, s.What, s.Was, AsideLine(s.By))
+}
+
+// AsideLine names a set-aside record in one line: its id, authority and who
+// made it.
+func AsideLine(r act.AsideRecord) string {
+	a := r.Aside
+	return fmt.Sprintf("%s %s, %s, by %s, recorded by %s", a.Authority, short(r.ID()), a.At, a.Who(), a.RecordedBy)
+}
+
+// SetAsideOn are the files set aside that read as acts on one entry.
+func (l *Ledger) SetAsideOn(entry string) []SetAside {
+	var out []SetAside
+	for _, s := range l.SetAside {
+		if s.Entry == entry {
+			out = append(out, s)
+		}
+	}
+	return out
+}
+
+// Clone copies the ledger as read, so a writer can admit it with a record it
+// has not committed yet.
+func (l *Ledger) Clone() *Ledger {
+	c := *l
+	c.Records = slices.Clone(l.Records)
+	c.Pins = slices.Clone(l.Pins)
+	c.Asides = slices.Clone(l.Asides)
+	c.Problems = slices.Clone(l.Problems)
+	c.LeftOut = slices.Clone(l.LeftOut)
+	c.SetAside = slices.Clone(l.SetAside)
+	c.targets = maps.Clone(l.targets)
+	return &c
+}
+
+// WithAside is the ledger as read with one more set-aside, whose target's
+// bytes are target (nil when the path is not on the tip).
+func (l *Ledger) WithAside(rec act.AsideRecord, target []byte) *Ledger {
+	c := l.Clone()
+	c.Asides = append(c.Asides, rec)
+	if c.targets == nil {
+		c.targets = map[string][]byte{}
+	}
+	if target != nil {
+		c.targets[rec.Aside.Target] = target
+	}
+	return c
 }
 
 // LeftOut is an act or a pin the signer rules do not count, and why.
@@ -149,8 +229,9 @@ func (l *Ledger) LeftOutOn(entry string) []LeftOut {
 }
 
 var (
-	actPath = regexp.MustCompile(`^acts/[0-9]{4}/[0-9a-f]{64}\.json$`)
-	pinPath = regexp.MustCompile(`^pins/[0-9a-f]{64}\.json$`)
+	actPath   = regexp.MustCompile(`^acts/[0-9]{4}/[0-9a-f]{64}\.json$`)
+	pinPath   = regexp.MustCompile(`^pins/[0-9a-f]{64}\.json$`)
+	asidePath = regexp.MustCompile(`^asides/[0-9]{4}/[0-9a-f]{64}\.json$`)
 )
 
 // Binder is the binder the ledger pins: the latest pin's, or corpus@1 when
@@ -172,10 +253,12 @@ func Read(r gitx.Repo, ref Ref) (*Ledger, error) {
 	if err != nil {
 		return nil, err
 	}
-	l := &Ledger{Ref: ref, Files: files}
+	l := &Ledger{Ref: ref, Files: files, targets: map[string][]byte{}}
 	var blobIDs []string
-	var acts, pins []gitx.TreeFile
+	var acts, pins, asides []gitx.TreeFile
+	byPath := map[string]gitx.TreeFile{}
 	for _, f := range files {
+		byPath[f.Path] = f
 		switch {
 		case f.Path == ReadmePath && f.Mode == "100644":
 		case actPath.MatchString(f.Path) && f.Mode == "100644":
@@ -184,6 +267,9 @@ func Read(r gitx.Repo, ref Ref) (*Ledger, error) {
 		case pinPath.MatchString(f.Path) && f.Mode == "100644":
 			pins = append(pins, f)
 			blobIDs = append(blobIDs, f.Blob)
+		case asidePath.MatchString(f.Path) && f.Mode == "100644":
+			asides = append(asides, f)
+			blobIDs = append(blobIDs, f.Blob)
 		default:
 			l.Problems = append(l.Problems, Problem{Path: f.Path, Detail: "is not part of a writ ledger"})
 		}
@@ -191,6 +277,33 @@ func Read(r gitx.Repo, ref Ref) (*Ledger, error) {
 	blobs, err := r.ReadBlobs(blobIDs)
 	if err != nil {
 		return nil, err
+	}
+	for _, f := range asides {
+		rec, err := act.ParseAside(f.Path, blobs[f.Blob])
+		if err != nil {
+			l.Problems = append(l.Problems, Problem{Path: f.Path, Detail: err.Error()})
+			continue
+		}
+		l.Asides = append(l.Asides, rec)
+	}
+	// The bytes of every file a set-aside names, whatever the file is.
+	var more []string
+	for _, a := range l.Asides {
+		if f, ok := byPath[a.Aside.Target]; ok {
+			if _, read := blobs[f.Blob]; !read && !slices.Contains(more, f.Blob) {
+				more = append(more, f.Blob)
+			}
+		}
+	}
+	extra, err := r.ReadBlobs(more)
+	if err != nil {
+		return nil, err
+	}
+	maps.Copy(blobs, extra)
+	for _, a := range l.Asides {
+		if f, ok := byPath[a.Aside.Target]; ok {
+			l.targets[f.Path] = blobs[f.Blob]
+		}
 	}
 	for _, f := range acts {
 		rec, err := act.Parse(f.Path, blobs[f.Blob])
@@ -268,7 +381,7 @@ func (t Trust) Check() error {
 // problem: the act is broken, or forges an identity the list knows. A reason
 // without an error is an act the signer rules leave out.
 func (t Trust) Act(rec act.Record) (string, error) {
-	why, err := t.verify(rec.Sig, rec.Act.RecordedBy, rec.Act.Canonical())
+	why, err := t.verify(rec.Sig, rec.Act.RecordedBy, rec.Act.Canonical(), act.Namespace)
 	if err != nil || why != "" {
 		return why, err
 	}
@@ -283,7 +396,7 @@ func (t Trust) Act(rec act.Record) (string, error) {
 
 // Pin says whether a reader with this trust counts a pin, as Act does.
 func (t Trust) Pin(p act.PinRecord) (string, error) {
-	why, err := t.verify(p.Sig, p.Pin.RecordedBy, p.Pin.Canonical())
+	why, err := t.verify(p.Sig, p.Pin.RecordedBy, p.Pin.Canonical(), act.Namespace)
 	if err != nil || why != "" {
 		return why, err
 	}
@@ -293,11 +406,37 @@ func (t Trust) Pin(p act.PinRecord) (string, error) {
 	return "", nil
 }
 
+// Aside says whether a reader with this trust counts a set-aside's
+// signature and signer, as Act does; whether its target is one it may set
+// aside is Admit's question. A recovery set-aside must be signed under
+// writ-recover@v1 by a key whose line names that namespace itself. One by its
+// own authority is signed like an act, and counts only where its signer's
+// acts could.
+func (t Trust) Aside(rec act.AsideRecord) (string, error) {
+	a := rec.Aside
+	why, err := t.verify(rec.Sig, a.RecordedBy, a.Canonical(), a.Namespace())
+	if err != nil || why != "" || a.Authority == act.Recovery {
+		return why, err
+	}
+	p := a.RecordedBy
+	switch {
+	case t.Rules == nil && a.IsTool():
+		return "", fmt.Errorf("a tool's set-aside counts only under signer rules that declare %s a tool (pass --signers and --rules)", p)
+	case t.Rules == nil:
+	case !t.Rules.Names(p):
+		return fmt.Sprintf("the signer rules give %s no kind to sign", p), nil
+	case a.IsTool() != t.Rules.IsTool(p):
+		return fmt.Sprintf("the signer rules do not count a set-aside of this shape from %s", p), nil
+	}
+	return "", nil
+}
+
 // verify checks a record's signature and its signer. Under signer rules, a
 // record by a principal the list does not name, signed by a key it does not
 // hold, is outside the gate's trust and left out; a known key under another
-// name, or a known name under another key, is a forgery.
-func (t Trust) verify(armored, principal string, canonical []byte) (string, error) {
+// name, or a known name under another key, is a forgery. A recovery record's
+// key must be listed for its namespace by name.
+func (t Trust) verify(armored, principal string, canonical []byte, namespace string) (string, error) {
 	sig, err := sshsig.Parse(armored)
 	if err != nil {
 		return "", err
@@ -307,21 +446,29 @@ func (t Trust) verify(armored, principal string, canonical []byte) (string, erro
 	case t.Signers == nil:
 	case t.Rules != nil && !t.Signers.Names(principal) && !t.Signers.Holds(sig.PublicKey):
 		why = fmt.Sprintf("recorded by %s with key %s, neither of which the signer list names", principal, sshsig.Fingerprint(sig.PublicKey))
+	case namespace == act.RecoverNamespace:
+		if err := t.Signers.CheckExplicit(sig, principal, namespace); err != nil {
+			return "", err
+		}
 	default:
-		if err := t.Signers.Check(sig, principal, act.Namespace); err != nil {
+		if err := t.Signers.Check(sig, principal, namespace); err != nil {
 			return "", err
 		}
 	}
-	if err := sig.Verify(canonical, act.Namespace); err != nil {
+	if err := sig.Verify(canonical, namespace); err != nil {
 		return "", err
 	}
 	return why, nil
 }
 
-// Admit sorts every act and pin by the reader's trust: one that fails it
-// moves to Problems, one the signer rules do not count moves to LeftOut, and
-// the rest are what every answer is made from.
+// Admit sorts every record by the reader's trust: one that fails it moves to
+// Problems, one the signer rules do not count moves to LeftOut, and the rest
+// are what every answer is made from. Then each counted set-aside takes its
+// target out of all three, into SetAside.
 func (l *Ledger) Admit(t Trust) {
+	ad := admission{l: l, trust: t, acts: map[string]act.Record{}, pins: map[string]bool{},
+		asides: map[string]act.AsideRecord{}, verdicts: map[string]*asideVerdict{}}
+
 	kept := l.Records[:0]
 	for _, rec := range l.Records {
 		why, err := t.Act(rec)
@@ -332,11 +479,11 @@ func (l *Ledger) Admit(t Trust) {
 			l.LeftOut = append(l.LeftOut, LeftOut{Path: rec.Act.Path(), Entry: rec.Act.Entry, Detail: why})
 		default:
 			kept = append(kept, rec)
+			ad.acts[rec.Act.Path()] = rec
 		}
 	}
 	l.Records = kept
 	pins := l.Pins[:0]
-	leftOut := 0
 	for _, p := range l.Pins {
 		why, err := t.Pin(p)
 		switch {
@@ -344,18 +491,176 @@ func (l *Ledger) Admit(t Trust) {
 			l.Problems = append(l.Problems, Problem{Path: p.Pin.Path(), Detail: err.Error()})
 		case why != "":
 			l.LeftOut = append(l.LeftOut, LeftOut{Path: p.Pin.Path(), Detail: why})
-			leftOut++
 		default:
 			pins = append(pins, p)
+			ad.pins[p.Pin.Path()] = true
 		}
 	}
 	l.Pins = pins
+
+	for _, a := range l.Asides {
+		ad.asides[a.Aside.Path()] = a
+	}
+	var counted []act.AsideRecord
+	for _, a := range l.Asides {
+		v := ad.verdict(a.Aside.Path())
+		switch {
+		case v.problem != "":
+			l.Problems = append(l.Problems, Problem{Path: a.Aside.Path(), Detail: v.problem})
+		case v.leftOut != "":
+			l.LeftOut = append(l.LeftOut, LeftOut{Path: a.Aside.Path(), Detail: v.leftOut})
+		default:
+			counted = append(counted, a)
+		}
+	}
+	sort.Slice(counted, func(i, j int) bool { return counted[i].Aside.Path() < counted[j].Aside.Path() })
+	l.Asides = counted
+	l.setAside()
+
 	// A ledger with no pin reads as corpus@1 because it was made before pins.
 	// One whose every pin is left out is not that ledger: its binder is
 	// unknown to this reader, never guessed.
-	if len(pins) == 0 && leftOut > 0 {
+	leftOutPins := slices.ContainsFunc(l.LeftOut, func(o LeftOut) bool { return pinPath.MatchString(o.Path) })
+	if len(l.Pins) == 0 && leftOutPins {
 		l.Problems = append(l.Problems, Problem{Detail: "the signer rules leave out every pin on the ledger, so the binder it pins is unknown here; name who may pin on a pin line"})
 	}
+}
+
+// setAside takes the target of every counted set-aside out of the records,
+// the pins, the problems and the left out, saying what each was.
+func (l *Ledger) setAside() {
+	by := map[string]act.AsideRecord{}
+	for _, a := range l.Asides {
+		if _, ok := by[a.Aside.Target]; !ok {
+			by[a.Aside.Target] = a
+		}
+	}
+	if len(by) == 0 {
+		return
+	}
+	was := map[string]string{}
+	l.Records = slices.DeleteFunc(l.Records, func(r act.Record) bool {
+		_, gone := by[r.Act.Path()]
+		if gone {
+			was[r.Act.Path()] = "counted"
+		}
+		return gone
+	})
+	l.Pins = slices.DeleteFunc(l.Pins, func(p act.PinRecord) bool { _, gone := by[p.Pin.Path()]; return gone })
+	l.Problems = slices.DeleteFunc(l.Problems, func(p Problem) bool {
+		_, gone := by[p.Path]
+		if gone && p.Path != "" {
+			was[p.Path] = "a problem: " + p.Detail
+		}
+		return gone && p.Path != ""
+	})
+	l.LeftOut = slices.DeleteFunc(l.LeftOut, func(o LeftOut) bool {
+		_, gone := by[o.Path]
+		if gone {
+			was[o.Path] = "left out: " + o.Detail
+		}
+		return gone
+	})
+	for _, a := range l.Asides {
+		target := a.Aside.Target
+		what, entry := act.Describe(target, l.targets[target])
+		w := was[target]
+		if w == "" {
+			w = "nothing a reader counts"
+		}
+		s := SetAside{Path: target, What: what, Entry: entry, Was: w, By: a}
+		if rec, err := act.Parse(target, l.targets[target]); err == nil {
+			s.Act = &rec
+		}
+		l.SetAside = append(l.SetAside, s)
+	}
+	sort.SliceStable(l.SetAside, func(i, j int) bool { return l.SetAside[i].Path < l.SetAside[j].Path })
+}
+
+// admission is one Admit's working state: what the reader counts before any
+// set-aside applies, and each set-aside's verdict as it is reached.
+type admission struct {
+	l        *Ledger
+	trust    Trust
+	acts     map[string]act.Record // counted acts, by path
+	pins     map[string]bool       // counted pins, by path
+	asides   map[string]act.AsideRecord
+	verdicts map[string]*asideVerdict
+}
+
+// asideVerdict is a set-aside's place: counted when neither field is set.
+type asideVerdict struct {
+	problem, leftOut string
+}
+
+// verdict decides whether the set-aside at path counts. Whether a recovery
+// set-aside may take another set-aside out depends on whether that one
+// counts, so verdicts are reached on demand. A set-aside names its target by
+// a hash of the target's bytes, and its own path is a hash of its own bytes,
+// so two set-asides cannot name each other; a cycle is refused all the same.
+func (ad *admission) verdict(path string) *asideVerdict {
+	if v, ok := ad.verdicts[path]; ok {
+		if v == nil {
+			return &asideVerdict{problem: "it is part of a cycle of set-asides"}
+		}
+		return v
+	}
+	ad.verdicts[path] = nil
+	rec := ad.asides[path]
+	v := &asideVerdict{}
+	why, err := ad.trust.Aside(rec)
+	switch {
+	case err != nil:
+		v.problem = err.Error()
+	case why != "":
+		v.leftOut = why
+	default:
+		v.problem = ad.targetRule(rec)
+	}
+	ad.verdicts[path] = v
+	return v
+}
+
+// targetRule says why a set-aside may not take its target out, or "" when it
+// may. The target must be on the tip with exactly the bytes the set-aside
+// names. By its own authority, a signer sets aside only a counted grant it
+// recorded itself, of its own shape; by recovery, anything but a counted pin,
+// which would change how every entry is hashed, or a counted set-aside, which
+// is never undone.
+func (ad *admission) targetRule(rec act.AsideRecord) string {
+	a := rec.Aside
+	data, ok := ad.l.targets[a.Target]
+	switch {
+	case !ok:
+		return fmt.Sprintf("its target %s is not on the ledger", a.Target)
+	case act.FileSHA256(data) != a.TargetSHA256:
+		return fmt.Sprintf("its target %s holds other bytes than it names (%s, not %s)", a.Target, act.FileSHA256(data), a.TargetSHA256)
+	}
+	if a.Authority == act.Recovery {
+		switch {
+		case ad.pins[a.Target]:
+			return fmt.Sprintf("its target %s is a counted pin, which no set-aside takes out", a.Target)
+		case asidePath.MatchString(a.Target):
+			if _, parsed := ad.asides[a.Target]; parsed {
+				if v := ad.verdict(a.Target); v.problem == "" && v.leftOut == "" {
+					return fmt.Sprintf("its target %s is a counted set-aside, and a set-aside is never undone", a.Target)
+				}
+			}
+		}
+		return ""
+	}
+	target, counted := ad.acts[a.Target]
+	switch {
+	case !counted:
+		return fmt.Sprintf("its target %s is not an act this reader counts, and by its own authority a signer sets aside only its own counted grant; anything else needs the recovery key", a.Target)
+	case target.Act.Kind != act.Grant:
+		return fmt.Sprintf("its target %s is a release, and by its own authority a signer sets aside only its own counted grant; a release needs the recovery key", a.Target)
+	case target.Act.RecordedBy != a.RecordedBy:
+		return fmt.Sprintf("its target %s was recorded by %s, not %s, and by its own authority a signer sets aside only its own grant; another signer's act needs the recovery key", a.Target, target.Act.RecordedBy, a.RecordedBy)
+	case target.Act.IsTool() != a.IsTool():
+		return fmt.Sprintf("its target %s is not of its own shape: a person's grant is set aside with words, a tool's with its result", a.Target)
+	}
+	return ""
 }
 
 // For returns every act on one entry, in order.

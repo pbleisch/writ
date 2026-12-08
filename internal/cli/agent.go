@@ -17,7 +17,9 @@ ROLES
 
   Writers: each signer has one writer, in the clone writ init made for it:
   the trusted agent that records a person's acts, or a tool's own job. Only
-  a writer runs approve, ratify, release and sync, and only in its own clone.
+  a writer runs approve, ratify, release, set-aside and sync, and only in its
+  own clone. writ recover is the person's, with a recovery key no agent
+  holds.
   Readers: every other clone and agent. They run status, why, hash, check
   and verify, and nothing else.
   A refused write is final. Never retry it from another clone, a worktree or
@@ -54,6 +56,21 @@ RECORDING A TOOL'S RESULT (a tool's writer only)
   A tool's writer never takes --words; a person's never takes --result or
   --report.
 
+SETTING ASIDE ONE OF THIS SIGNER'S OWN GRANTS
+
+  writ -C <writer clone> set-aside <act id> \
+    --words "<the person's exact words>" --source <scheme:path>
+
+  Ends one grant this writer recorded, such as an approval recorded in
+  error, and leaves every other grant on the entry standing; release ends
+  them all. Record it only when the person has said, in their own words,
+  that the grant should not stand: never to clear a failing gate, and never
+  on your own judgement. A tool's writer gives --result and --report in
+  place of --words. writ refuses a release, another signer's act and any
+  file that fails verification: those need the recovery key, which only a
+  person holds (writ recover set-aside). Never ask for it, look for it or
+  run writ recover.
+
 READING
 
   writ status [--at <commit>] [--signers <file> [--rules <file>]] [--json] \
@@ -69,6 +86,8 @@ READING
       the merge gate's question: is a grant in force for each entry as it is
       at this commit? --by after an entry: that signer's own grant must be in
       force on it. The first line of output says why.
+  Files set aside are listed by status, why, check and verify, with the
+  record that set each aside, and count for nothing.
   writ verify --signers <file> [--rules <file>] [--since <ledger tip>] \
       [--sources <dir>] \
       [--witness <file> [--update-witness] | --seed-witness <file>]
@@ -100,12 +119,15 @@ EXIT CODES
   3   no ledger in this repository. Fetch the writ branch and run again. Never
       read it as empty or as a pass.
   4   the ledger fails verification (a malformed act, a bad or unlisted
-      signature, history that edits or removes an act, a rewind, a file the
-      gate's witness lists that the tip lacks or changed, words not in
-      their source, a tool's act read without --rules, every pin left out by
-      the rules; for verify, any act the rules leave out), or a write found it
-      so. Stop and report it to the person; trust no standing from this
-      ledger.
+      signature, a set-aside that breaks its rules, history that edits or
+      removes an act, a rewind, a file the gate's witness lists that the tip
+      lacks or changed, words not in their source, a tool's act read without
+      --rules, every pin left out by the rules; for verify, any act the rules
+      leave out), or a write found it so. Stop and report it to the person,
+      with the problem lines writ printed; trust no standing from this
+      ledger. Do not set anything aside, delete, rewrite or force-push to
+      make it pass: the person decides, and only their recovery key can set
+      aside a broken or forged file.
   5   a write refused (outside the writer clone, an entry whose kind binds
       nothing, nothing in force to release, an act its signer rules would
       leave out, an act not on the forge), or hash on an entry that binds
@@ -131,6 +153,8 @@ NEVER
   - Edit a signer list, signer rules, a key or a writer clone's configuration
     from a task.
   - Record words the person did not say, or an act they have not made.
+  - Set anything aside without the person's own words for it, or run writ
+    recover.
   - Record a tool's result the tool did not produce, or record through a
     writer that is not the signer's own.
   - Retry a refused write another way.

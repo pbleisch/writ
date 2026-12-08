@@ -139,8 +139,39 @@ func parseLine(line string) (signer, error) {
 // Check says whether sig's key is listed for principal under namespace. It
 // does not verify the signature; Signature.Verify does.
 func (s *Signers) Check(sig *Signature, principal, namespace string) error {
+	return s.check(sig, principal, namespace, false)
+}
+
+// CheckExplicit is Check for a namespace a line must name itself, exactly: a
+// line with no namespaces= option, which ssh-keygen reads as any namespace,
+// does not qualify, and neither does a pattern. A power added to the list
+// after keys were listed for any namespace is given only by a line that says
+// so.
+func (s *Signers) CheckExplicit(sig *Signature, principal, namespace string) error {
+	return s.check(sig, principal, namespace, true)
+}
+
+// ExplicitPrincipals are the principals key is listed under on a line that
+// names namespace explicitly, as CheckExplicit reads one.
+func (s *Signers) ExplicitPrincipals(key ssh.PublicKey, namespace string) []string {
+	want := key.Marshal()
+	var out []string
+	for _, e := range s.entries {
+		if bytes.Equal(e.key.Marshal(), want) && slices.Contains(e.namespaces, namespace) {
+			for _, p := range e.principals {
+				if !slices.Contains(out, p) {
+					out = append(out, p)
+				}
+			}
+		}
+	}
+	return out
+}
+
+func (s *Signers) check(sig *Signature, principal, namespace string, explicit bool) error {
 	want := sig.PublicKey.Marshal()
 	keyListed := false
+	var nsErr error
 	for _, e := range s.entries {
 		if !bytes.Equal(e.key.Marshal(), want) {
 			continue
@@ -149,12 +180,19 @@ func (s *Signers) Check(sig *Signature, principal, namespace string) error {
 		if !slices.Contains(e.principals, principal) {
 			continue
 		}
-		if !nsAllowed(e.namespaces, namespace) {
-			return fmt.Errorf("key %s is listed for %s but not for namespace %s", Fingerprint(sig.PublicKey), principal, namespace)
+		switch {
+		case explicit && !slices.Contains(e.namespaces, namespace):
+			nsErr = fmt.Errorf("key %s is listed for %s but not for namespace %s by name (namespaces=\"%s\")", Fingerprint(sig.PublicKey), principal, namespace, namespace)
+		case !nsAllowed(e.namespaces, namespace):
+			nsErr = fmt.Errorf("key %s is listed for %s but not for namespace %s", Fingerprint(sig.PublicKey), principal, namespace)
+		default:
+			return nil
 		}
-		return nil
 	}
-	if keyListed {
+	switch {
+	case nsErr != nil:
+		return nsErr
+	case keyListed:
 		return fmt.Errorf("key %s is on the signer list but not for %s", Fingerprint(sig.PublicKey), principal)
 	}
 	return fmt.Errorf("key %s is not on the signer list", Fingerprint(sig.PublicKey))

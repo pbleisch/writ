@@ -7,6 +7,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"golang.org/x/crypto/ssh"
 )
 
 const ns = "writ-act@v1"
@@ -207,4 +209,75 @@ func TestPublicKeyOfReadsEitherHalf(t *testing.T) {
 	if Fingerprint(a) != Fingerprint(b) {
 		t.Error("the private path and the public path name different keys")
 	}
+}
+
+// A power added after keys were listed for any namespace is given only by a
+// line that names it: a line with no namespaces= option, or a pattern, does
+// not qualify. A key listed on two lines qualifies through either.
+func TestCheckExplicitNeedsTheNamespaceByName(t *testing.T) {
+	needKeygen(t)
+	dir := t.TempDir()
+	owner := keygen(t, dir, "owner", "-t", "ed25519")
+	rescue := keygen(t, dir, "rescue", "-t", "ed25519")
+	const recoverNS = "writ-recover@v1"
+	msg := []byte("set-aside")
+	ownerSig, err := Sign(owner, recoverNS, msg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rescueSig, err := Sign(rescue, recoverNS, msg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	check := func(s *Signers, armored, principal string) error {
+		sig, err := Parse(armored)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return s.CheckExplicit(sig, principal, recoverNS)
+	}
+
+	_, s := writeSigners(t,
+		"trusted-agent "+pub(t, owner),
+		`ledger-recovery namespaces="`+recoverNS+`" `+pub(t, rescue))
+	if err := check(s, ownerSig, "trusted-agent"); err == nil || !strings.Contains(err.Error(), "by name") {
+		t.Errorf("a key listed for any namespace passed as a recovery key: %v", err)
+	}
+	if err := check(s, rescueSig, "ledger-recovery"); err != nil {
+		t.Errorf("the recovery key was refused: %v", err)
+	}
+	if got := s.ExplicitPrincipals(mustKey(t, rescueSig), recoverNS); len(got) != 1 || got[0] != "ledger-recovery" {
+		t.Errorf("ExplicitPrincipals = %q", got)
+	}
+	if got := s.ExplicitPrincipals(mustKey(t, ownerSig), recoverNS); len(got) != 0 {
+		t.Errorf("the owner's key is a recovery key for %q", got)
+	}
+
+	_, pattern := writeSigners(t, `trusted-agent namespaces="writ-*" `+pub(t, owner))
+	if err := check(pattern, ownerSig, "trusted-agent"); err == nil {
+		t.Error("a pattern passed as naming the namespace")
+	}
+	_, both := writeSigners(t,
+		"trusted-agent "+pub(t, owner),
+		`trusted-agent namespaces="writ-act@v1,`+recoverNS+`" `+pub(t, owner))
+	if err := check(both, ownerSig, "trusted-agent"); err != nil {
+		t.Errorf("a key also listed with the namespace by name was refused: %v", err)
+	}
+	// The plain check reads the first line too: a later line still counts.
+	_, narrowFirst := writeSigners(t,
+		`trusted-agent namespaces="git" `+pub(t, owner),
+		`trusted-agent namespaces="`+recoverNS+`" `+pub(t, owner))
+	sig, _ := Parse(ownerSig)
+	if err := narrowFirst.Check(sig, "trusted-agent", recoverNS); err != nil {
+		t.Errorf("a second line listing the namespace was not read: %v", err)
+	}
+}
+
+func mustKey(t *testing.T, armored string) ssh.PublicKey {
+	t.Helper()
+	sig, err := Parse(armored)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return sig.PublicKey
 }

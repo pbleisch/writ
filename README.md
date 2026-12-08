@@ -24,11 +24,6 @@ of its report in place of words. A gate's signer rules say whose acts count on
 which kinds, and one `writ check` can require several vouchers at once (see
 "Several vouchers").
 
-A person is not the only possible voucher. A tool such as a security scanner
-can hold its own key and ratify what it checked, recording its name and
-version, its result and a digest of its report in place of words, and a gate
-can require several vouchers at one commit (see "Several vouchers").
-
 What an entry is, and which of its bytes bind, is a **binder**'s answer, not
 writ's. A binder answers one question: for this id at this commit, what is the
 binding hash, why can it not be bound, or is there no such entry. Any
@@ -49,9 +44,12 @@ while editing the rest does not.
 
 ## Status
 
-Version 0.1.0. The on-branch formats (act version 2, pin version 1) and
-`corpus@1`'s hash are fixed within their versions: a change to either is a new
-version, and old acts keep verifying. The command line may still change.
+Version 0.1.0. The on-branch formats (act version 2, pin version 1, set-aside
+version 1) and `corpus@1`'s hash are fixed within their versions: a change to
+either is a new version, and old acts keep verifying. The command line may
+still change. writ 0.1.0 gives no result (exit 4) on a ledger holding a
+set-aside, so upgrade every reader before the first one is recorded (see
+"Setting aside").
 
 ## Driving writ from a script or agent
 
@@ -130,7 +128,8 @@ its standing.
 
 On an orphan branch named `writ` in the corpus's own repository: one file per
 act, `acts/<year>/<id>.json`, where the id is the SHA-256 of the signed act,
-and the signed binder pin, `pins/<id>.json`. A plain `git clone` or
+the signed binder pin, `pins/<id>.json`, and any set-asides,
+`asides/<year>/<id>.json`. A plain `git clone` or
 `git fetch` brings it, and nothing is configured in any clone. Readers read the local `writ` branch or `origin/writ`, whichever contains
 the other.
 
@@ -224,14 +223,16 @@ writ hash <entry> [--at <commit>]
   for the act's `recorded_by`; every ledger commit only adds files; with
   `--since`, the ledger still contains a tip verified before (a rewind witness);
   with `--sources`, each act's words appear in the capture its source names,
-  and each tool's report hashes to the digest its act recorded.
+  and each tool's report hashes to the digest its act recorded. A file set
+  aside is checked no further; the set-aside's own words are checked instead.
 - `--witness <file>` on `status`, `check` and `verify`: the gate's file
   witness, which lists every file of the last ledger tip the gate accepted. A
   tip that lacks one of them, or holds other bytes at one, fails verification.
   `verify --update-witness` rewrites it from a tip that verified, and
   `verify --seed-witness <file>` starts one (see "In CI").
 - `why`: every act on one entry, oldest first, with words and source, or for a
-  tool's act, the tool, its result, its report and source.
+  tool's act, the tool, its result, its report and source. An act set aside is
+  shown in its place, marked, with the record that set it aside.
 - `hash`: the entry's binding hash, from the pinned binder.
 
 An entry is `kind:slug`, or a bare slug when exactly one kind answers to it.
@@ -247,7 +248,8 @@ error (exit 2), never a pass.
 The signer list is ssh-keygen's allowed-signers format. writ reads exact
 principals and the `namespaces="..."` option, and refuses every other option
 (`cert-authority`, `valid-after`, `valid-before`) and principal patterns rather
-than read them as something looser.
+than read them as something looser. A recovery key is a line that names
+`writ-recover@v1` in its `namespaces=` option (see "Setting aside").
 
 `verify --sources <dir>` maps a source `scheme:path` to the file
 `<dir>/scheme/path` (and a source with no scheme to `<dir>/path`). Words match
@@ -392,6 +394,71 @@ tool's act. Once a tool records, re-run `writ init` for the owner's writer with
 `--rules` too. The full design is in [docs/design.md](docs/design.md),
 "Several vouchers".
 
+## Setting aside
+
+One bad file on the ledger, a malformed or forged act, stops every gate (exit
+4) and every writer. Deleting it fails `verify` for good, and force-pushing it
+away erases the event and needs the forge's protection lifted. A **set-aside**
+repairs the ledger by appending instead: a signed record, `asides/<year>/<id>.json`,
+that names one file by its path and the SHA-256 of its bytes and takes it out
+of every answer, while the file stays on the branch.
+
+```sh
+# the recovery key, listed for the recovery namespace by name
+echo "ledger-recovery namespaces=\"writ-recover@v1\" $(cat recovery-key.pub)" >> signers
+
+# the operator, holding the recovery key, through the owner's writer clone
+writ -C ~/writ/plans recover set-aside acts/2026/dc6c7321...f539.json \
+  --key ~/offline/recovery-key --by "Alex" \
+  --words "this act was forged with the worker's key; Alex never approved 0003" \
+  --source incident:2026-12-08-forged-act
+```
+
+The gate then answers again from exactly the acts it counted before the bad
+file landed, every approval kept. `status`, `why`, `check` (for the entries it
+names) and `verify` list each file set aside, what it appears to be, and the
+record that set it aside, with its words and source.
+
+Two authorities may set a file aside:
+
+- **A signer, its own grant**: `writ set-aside <act id or path> --words ...
+  --source ...` from its writer clone ends one grant it recorded, such as an
+  approval of an edit recorded by mistake, and leaves every other grant on the
+  entry, which `release` would have ended too. It is signed like an act; a
+  tool's writer gives `--result` and `--report` in place of `--words`.
+- **The recovery key**: `writ recover set-aside <path or id> --key <key> --by
+  <person> --words ... --source ...` sets aside any file but a counted pin or a
+  counted set-aside: a broken or forged file, a stray file, another signer's
+  act, or a release (which restores the grants it ended). It is signed under
+  `writ-recover@v1` by a key whose signer-list line names that namespace
+  itself; a line with no `namespaces=` option, which ssh-keygen reads as any
+  namespace, does not qualify, so no key listed before set-asides existed is a
+  recovery key. The key is given on the command line, never configured, and is
+  best kept off the writer's machine. The command runs in the writer clone
+  because that clone holds the branch's push key, and it shows what the file
+  appears to be: setting aside a mangled real release leaves its grants in
+  force, so record the release again.
+
+A set-aside that breaks a rule, signed by another key, naming other bytes than
+the file holds, or naming a file it may not take out, is itself a problem
+(exit 4): a bad recovery stops the gate rather than doing anything quietly.
+Under `--rules`, a recovery set-aside by a key the gate's signer list does not
+hold is left out, so a gate that lists no recovery key does not honour one. A
+writer records a recovery set-aside onto a ledger that fails verification only
+when it clears at least one problem and adds none, so a ledger with several
+bad files is cleared one file at a time. A file set aside no longer dates the
+ledger, so a writer stopped by a far-future act stamps from its clock again.
+A set-aside only adds a file, so it never trips a gate's `--witness`, and it
+never silences one: a witnessed file that changed fails the gate even once it
+is set aside.
+There is no undo: a grant set aside by mistake is granted again, a release set
+aside by mistake is recorded again.
+
+Listing the owner's own key with both namespaces,
+`trusted-agent namespaces="writ-act@v1,writ-recover@v1" ...`, lets the
+owner's writer clear problem files itself. That is a deployment setting and a
+weaker one: the default is a separate recovery key.
+
 ## Exit codes
 
 | Code | Meaning |
@@ -400,8 +467,8 @@ tool's act. Once a tool records, re-run `writ init` for the owner's writer with
 | 1 | `status`: something granted was edited since its grant |
 | 2 | error: bad usage, or writ could not read what it needed, including a pinned binder that is missing, misnamed or breaks its contract, and a `--witness` file that is missing, unreadable or malformed |
 | 3 | no ledger in this repository (never reported as an empty one) |
-| 4 | the ledger fails verification: a malformed act or pin, a bad or unlisted signature, a history that edits or removes an act, a rewind, a file the `--witness` lists that the tip lacks or holds other bytes at, words missing from their source or a report that does not match; a tool's act read without `--rules`; under `--rules`, every pin left out, and for `verify`, any act the rules leave out; or `binder test` found a check the binder fails |
-| 5 | a write refused: outside the writer clone, an entry the binder cannot bind, nothing in force to release, an act not published, an act the writer's own signer rules would leave out, an act or pin that would be stamped more than a day past the writer's clock, a binder init cannot open, a ledger on which init counts no pin (its signer list fails every pin, or its rules leave them all out), a tool's writer with no ledger to adopt |
+| 4 | the ledger fails verification: a malformed act, pin or set-aside, a bad or unlisted signature, a set-aside that breaks its rules, a history that edits or removes an act, a rewind, a file the `--witness` lists that the tip lacks or holds other bytes at, words missing from their source or a report that does not match; a tool's act read without `--rules`; under `--rules`, every pin left out, and for `verify`, any act the rules leave out; a write onto such a ledger, or a recovery set-aside that clears none of its problems; or `binder test` found a check the binder fails |
+| 5 | a write refused: outside the writer clone, an entry the binder cannot bind, nothing in force to release, an act not published, an act the writer's own signer rules would leave out, an act or pin that would be stamped more than a day past the writer's clock, a binder init cannot open, a ledger on which init counts no pin (its signer list fails every pin, or its rules leave them all out), a tool's writer with no ledger to adopt, a set-aside of what its authority may not take out (another signer's act or a release by `set-aside`, a counted pin or set-aside by `recover`), a key that is not a recovery key, a set-aside that would add a problem |
 | 10 | `check`: no grant in force for an entry as it is |
 
 A gate should read 0 as a pass, 10 as a fail and anything else as no result.

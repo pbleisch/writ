@@ -267,6 +267,9 @@ func Init(o InitOptions) (*InitResult, error) {
 	// as the later.
 	seen := slices.Clone(l.Pins)
 	l.Admit(trust)
+	seen = slices.DeleteFunc(seen, func(p act.PinRecord) bool {
+		return slices.ContainsFunc(l.SetAside, func(s SetAside) bool { return s.Path == p.Pin.Path() })
+	})
 	if len(seen) > 0 && len(l.Pins) == 0 {
 		// A pin that fails verification is the cause whether or not there
 		// are rules; only a pin the rules leave out is theirs.

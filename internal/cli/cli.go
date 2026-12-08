@@ -55,6 +55,13 @@ Writer (only in the clone writ init made for its signer):
   release   <entry> --words "<exact words>" --source <ref> [--at <commit>]
             a tool's writer: --result "<one line>" --report <file>
             --source <ref>, in place of --words
+  set-aside <act id or path> --words "<exact words>" --source <ref>
+            ends one of this signer's own grants, leaving every other
+            grant on the entry; a tool's writer: --result, --report
+  recover set-aside <path or id> --key <recovery key> --by <person>
+            --words "<exact words>" --source <ref> [--as <principal>]
+            takes any file but a counted pin or set-aside out of every
+            answer, signed with the recovery key
   sync
 
 Readers (any clone that has the ledger branch):
@@ -115,19 +122,21 @@ func Run(args []string, stdout, stderr io.Writer) int {
 	}
 	app := &app{repo: gitx.Repo{Dir: dir}, out: stdout, err: stderr}
 	cmds := map[string]func([]string) error{
-		"init":    app.init,
-		"approve": func(a []string) error { return app.record("approve", a) },
-		"ratify":  func(a []string) error { return app.record("ratify", a) },
-		"release": func(a []string) error { return app.record("release", a) },
-		"sync":    app.sync,
-		"status":  app.status,
-		"check":   app.check,
-		"verify":  app.verify,
-		"why":     app.why,
-		"hash":    app.hash,
-		"agent":   app.agent,
-		"binder":  app.binder,
-		"help":    func([]string) error { _, _ = fmt.Fprint(stdout, usage); return nil },
+		"init":      app.init,
+		"approve":   func(a []string) error { return app.record("approve", a) },
+		"ratify":    func(a []string) error { return app.record("ratify", a) },
+		"release":   func(a []string) error { return app.record("release", a) },
+		"sync":      app.sync,
+		"set-aside": app.setAsideOwn,
+		"recover":   app.recoverSetAside,
+		"status":    app.status,
+		"check":     app.check,
+		"verify":    app.verify,
+		"why":       app.why,
+		"hash":      app.hash,
+		"agent":     app.agent,
+		"binder":    app.binder,
+		"help":      func([]string) error { _, _ = fmt.Fprint(stdout, usage); return nil },
 	}
 	cmd, ok := cmds[args[0]]
 	if !ok {
