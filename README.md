@@ -61,7 +61,7 @@ what to do on each, the id syntax, and what never to do.
 
 ## Install
 
-writ needs Go 1.26 or later to build.
+writ needs Go 1.27 or later to build.
 
 ```sh
 go install github.com/pbleisch/writ/cmd/writ@latest
