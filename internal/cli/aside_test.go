@@ -314,15 +314,15 @@ func TestEachSignerSetsAsideOnlyItsOwn(t *testing.T) {
 	l.mustWrit(l.scanner, "set-aside", scanAct, "--result", "scanned the wrong commit", "--report", l.report, "--source", "ci:scans/wrong.json")
 
 	gate := l.reader("gate")
-	l.expect(cli.ExitNotGranted, gate, l.gate(gate, l.scan, "--at", l.scanned)...)
-	l.expect(cli.ExitOK, gate, l.gate(gate, deliverable, "--at", l.scanned)...)
+	l.expect(cli.ExitNotGranted, gate, l.gate(l.scan, "--at", l.scanned)...)
+	l.expect(cli.ExitOK, gate, l.gate(deliverable, "--at", l.scanned)...)
 	r = l.expect(cli.ExitOK, gate, "why", l.scan, "--signers", l.signers, "--rules", l.rules)
 	mustContain(t, "why", r.out, "set aside by own", "tool "+scanTool, "scanned the wrong commit")
 
 	forged := l.forgeAct(l.scanned)
 	l.recover(cli.ExitOK, forged.Path(), rescue)
 	l.git(gate, "fetch", "-q")
-	l.expect(cli.ExitOK, gate, l.gate(gate, deliverable, "--at", l.scanned)...)
+	l.expect(cli.ExitOK, gate, l.gate(deliverable, "--at", l.scanned)...)
 
 	// A gate that lists no recovery key.
 	plain := filepath.Join(l.root, "gate-without-recovery", "signers")
@@ -330,7 +330,7 @@ func TestEachSignerSetsAsideOnlyItsOwn(t *testing.T) {
 	r = l.expect(cli.ExitInvalid, gate, "check", deliverable, "--at", l.scanned, "--signers", plain, "--rules", l.rules)
 	mustContain(t, "a gate without the recovery key", r.out, forged.Path())
 	r = l.expect(cli.ExitInvalid, gate, "status", "--signers", plain, "--rules", l.rules)
-	mustContain(t, "status without the recovery key", r.out, "left out by the signer rules", "asides/", "! "+forged.Path())
+	mustContain(t, "status without the recovery key", r.out, "left out by the signer list or rules", "asides/", "! "+forged.Path())
 }
 
 // A broken file set aside changes no standing; one that was a mangled

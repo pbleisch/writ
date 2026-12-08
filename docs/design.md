@@ -325,7 +325,9 @@ protection is the fence.
 
 A recovery key, kept off the writer's machine, is the one key that can set
 aside a file the owner's key did not make or cannot vouch for; see "Setting
-aside".
+aside". A key that leaked or was rotated out is retired on the signer list,
+which keeps its past records counting and nothing it signs after; see
+"Retiring a key".
 
 ### A gate's file witness
 
@@ -592,8 +594,8 @@ needs the forge's protection lifted, erases the event, and is undone by the
 next `writ sync` of a writer clone that fetched the bad tip; deleting the
 branch loses every approval. A set-aside repairs the ledger by appending a
 signed record instead. This is mechanisms M1 and M2 of the ledger recovery
-design; key retirement is a later step, and a branch whose paths hold
-conflicting bytes is restored by the procedure below.
+design; key retirement (M3) is "Retiring a key", and a branch whose paths
+hold conflicting bytes is restored by the procedure below.
 
 ### The record
 
@@ -733,6 +735,125 @@ gate would be stopped by an owner's set-aside. A signer list with a recovery
 line is read unchanged by writ 0.1.0 and by ssh-keygen. `status --json` keeps
 its schema name and gains the `set_aside` list and `ledger.asides`.
 
+## Retiring a key
+
+Removing a key from the signer list turns every act and pin it signed into a
+problem: `check`, `status` and `verify` give no result, and a writer re-made
+with a new key can neither adopt the ledger nor record. Moving the new key to a
+new principal fails the same way, through the pin. Keeping the old key listed
+keeps the gate working, and then whoever still holds the old key keeps
+counting: a release it signed after the rotation ends a grant, and `verify`
+passes. Retirement keeps the old key's past and refuses its future. This is
+mechanism M3 of the ledger recovery design.
+
+### By a record set, not by a date
+
+The cut cannot be a date. An act's `at` is its signer's own claim: a holder of
+the old key can date an act inside any window, and the writer's stamping
+cannot stop a key it does not hold. ssh-keygen's `valid-before` is checked at
+verification time, not signing time, so an expired key would fail every past
+signature, and writ refuses the option anyway. So the cut is a set of records:
+the paths of every record the key signed, listed at a ledger tip the gate has
+verified. A record's path is the hash of its content, so no record made later,
+whatever time it claims, is in the set.
+
+### The signer list
+
+```text
+trusted-agent ssh-ed25519 AAAA...K2
+trusted-agent writ-retired="trusted-agent-k1.records" ssh-ed25519 AAAA...K1
+```
+
+`writ-retired="<file>"` names the record set, a file in the signer list's own
+directory (a relative path, no `..`). It is one ledger path per line, sorted,
+after `#` comment lines that name the key and the tip it was listed at; blank
+lines and comments are ignored, and a path listed twice or one that is not a
+clean relative path is refused. A key is retired as a whole: every line that
+lists it must retire it with the same set, so no line counts it in full beside
+another that limits it. A list that breaks any of this, or names a set that is
+missing, is an error (exit 2), never read as something looser. The option
+keeps `namespaces=` beside it, so a retired recovery key keeps its namespace.
+
+ssh-keygen refuses the option ("bad options: unknown key option"), so a list
+with a retired line is writ's dialect of allowed-signers, no longer plain
+ssh-keygen. That costs nothing here: readers verify signatures in-process, and
+the writer uses ssh-keygen only to sign. The other way, the old key off the
+list and its records in a file named by a new reader flag, would be as safe (a
+gate that forgot the flag gives no result) but adds a flag to every reader
+command; the option keeps the whole key story in the one file that is already
+the root of trust. The record set lives with the gate's configuration, never on
+the ledger, so no ledger record, by the new key or any other, can widen it.
+
+### What a reader checks
+
+- A record signed by a retired key counts as before when its path is in the
+  set: its signature, principal and namespace are checked as for any key.
+- Any other record it signs is left out of `status`, `check` and `why`, listed
+  and counting for nothing, and is a problem for `verify`, as a record outside
+  the signer rules is. Leaving it out of the gate is safe because the gate's own
+  configuration explains it, and it keeps the gate answering while a holder of
+  the old key with push access adds noise. A record under the retired key's
+  principal signed by a key the list does not hold is still a forgery, a
+  problem.
+- A path in the set that is not a record on the tip is a problem (exit 4). The
+  set was listed at a verified tip, so a missing record was removed since, a
+  rewind across the old key's records that the tip alone now shows, or the set
+  is wrong. No set-aside clears it: it is the gate's configuration disagreeing
+  with the ledger, fixed in the configuration or by restoring the record.
+- A set-aside counts or not by its own signer like any record, so a retired
+  recovery key's later set-asides are left out and the problems they target
+  stay.
+
+### Listing the set
+
+`writ retire-key --key <public key> --signers <file> [--rules <file>]
+[--since <commit>] [--witness <file>] [--out <file>]` runs from any clone with
+the ledger, with the signer list that still lists the key. It verifies the
+ledger as `verify` does with the same trust, history, `--since` and
+`--witness` checks, and lists nothing from a tip that fails (exit 4). It refuses
+a list that already retires the key, and a key the list does not hold (exit
+2). It lists every act, pin and set-aside on the tip signed with the key, read
+before anything is sorted out, so a record already set aside is listed too; it
+counts for nothing either way. `--out` writes a file that must not exist yet;
+without it the set goes to stdout. It prints the signer-list line, or lines,
+that retire the key with that file: the same principals and namespaces, with
+`writ-retired` added.
+
+A writer reads with its own signer list, so one whose list retires its key
+refuses every act it would sign (exit 5: the act would not count), and `writ
+init` refuses a retired key.
+
+### Rotation and compromise
+
+1. Make the new key and re-make the writer with it (`writ init` on the same
+   clone), with a new deploy key.
+2. At a tip the gate has verified, list the old key's records with `writ
+   retire-key` into a file beside the signer list.
+3. In the signer list: the new key under the same principal, the old key's
+   line marked retired and naming that file. The change and the file go
+   through the gate's review together.
+4. Take the old key's deploy key off the branch's push allowlist.
+
+After a compromise, the same, then review the old key's records in the set
+from the suspected time of compromise, ordered by the ledger commit that added
+each and the forge's push log, never by `at`, and set aside each bad one with
+the recovery key. Setting aside a thief's release restores the grants it
+ended; setting aside a thief's grant ends it. If the set was frozen at a tip
+that already held a thief's records, those are set aside the same way. The
+recovery key and tools' keys retire the same way.
+
+One signer list per deployment keeps this whole: a gate whose list was not
+updated still counts the old key fully.
+
+### Compatibility
+
+Acts, pins and set-asides are unchanged. writ 0.1.0, and any reader that does
+not know the option, refuses a signer list with a retired line (exit 2), never
+counting the retired key in full, so every gate is upgraded before a rotation
+that uses it. `status` now heads its list of left-out records "left out by the
+signer list or rules", since a retired key's later records are left out with
+or without rules.
+
 ## The restore procedure
 
 The owner of a ledger the forge lost, rewound or damaged follows one procedure,
@@ -836,6 +957,19 @@ by number:
 - A set-aside never silences the file witness: a witnessed file that changed
   fails the gate even once it is set aside.
 
+`retire_test.go` holds writ to the recovery design's checks for key
+retirement:
+
+- Rotating a key with its record set keeps every approval it made, at the gate
+  and for `verify`, and the writer re-made with the new key records again.
+- An act the retired key signs after retirement, dated before it, is left out
+  of `check` and `status` and is a problem for `verify`; keeping both keys
+  listed would have counted it.
+- A ledger missing a record the set names, from a rewind or a set naming a
+  file never there, is a problem at the gate.
+- `retire-key` lists nothing from a tip that fails verification, and writ
+  0.1.0 refuses a signer list that retires a key (exit 2).
+
 `restore_test.go` walks through the restore procedure with the commands the
 README documents, one test per case: a branch the forge lost and one it
 rewound, each repaired by the writer's sync; a bad file set aside with the
@@ -847,7 +981,7 @@ writer clone's tip, after its old witness refuses a stale one.
 
 ## Not in this version
 
-Migrating a kept ledger, the forge's branch protection, key management (key
-retirement included), and the tooling that keeps captures of the person's words
+Migrating a kept ledger, the forge's branch protection, key generation and
+storage, and the tooling that keeps captures of the person's words
 for `--sources`. Checks
 2 and 4's capture half need those and are set up where writ is deployed.

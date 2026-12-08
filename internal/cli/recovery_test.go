@@ -83,9 +83,9 @@ func TestAFarFutureActTheRulesLeaveOutIsRefusedByName(t *testing.T) {
 	l.pushAct(l.reader("planter"), planted, rogue, "")
 
 	gate := l.reader("gate")
-	l.expect(cli.ExitOK, gate, l.gate(gate, deliverable, "--at", commit)...)
-	r := l.expect(cli.ExitNotGranted, gate, l.gate(gate, workDecision, "--at", commit)...)
-	if !strings.Contains(r.out, "left out by the signer rules") {
+	l.expect(cli.ExitOK, gate, l.gate(deliverable, "--at", commit)...)
+	r := l.expect(cli.ExitNotGranted, gate, l.gate(workDecision, "--at", commit)...)
+	if !strings.Contains(r.out, "left out by the signer list or rules") {
 		t.Errorf("the gate does not leave the planted act out:\n%s", r.out)
 	}
 

@@ -140,6 +140,9 @@ func Init(o InitOptions) (*InitResult, error) {
 		if !trust.Signers.Lists(pub, o.As) {
 			return nil, fmt.Errorf("%s does not list key %s for %s", o.Signers, sshsig.Fingerprint(pub), o.As)
 		}
+		if r := trust.Signers.Retired(pub); r != nil {
+			return nil, fmt.Errorf("%s retires key %s (its record set is %s), so nothing it signs from now on would count; make the writer with a key the list has not retired", o.Signers, sshsig.Fingerprint(pub), r.File)
+		}
 	}
 	if o.Rules != "" {
 		if rulesFile, err = filepath.Abs(o.Rules); err != nil {

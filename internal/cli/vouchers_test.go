@@ -83,7 +83,7 @@ func (l *voucherLab) ratifyScan() result {
 		"--source", "ci:scans/"+strings.TrimPrefix(l.scan, "scan:")+".json")
 }
 
-func (l *voucherLab) gate(dir string, args ...string) []string {
+func (l *voucherLab) gate(args ...string) []string {
 	return append(append([]string{"check"}, args...), "--signers", l.signers, "--rules", l.rules)
 }
 
@@ -93,7 +93,7 @@ func (l *voucherLab) gate(dir string, args ...string) []string {
 func TestAGateRequiringTheOwnerAndTheScannerPassesOnlyWithBoth(t *testing.T) {
 	l := newVoucherLab(t)
 	gate := l.reader("merge-gate")
-	check := l.gate(gate, deliverable, l.scan, "--at", l.scanned)
+	check := l.gate(deliverable, l.scan, "--at", l.scanned)
 
 	r := l.expect(cli.ExitNotGranted, gate, check...)
 	if !strings.HasPrefix(r.out, "not met: 2 of 2 requirements") {
@@ -118,15 +118,15 @@ func TestAGateRequiringTheOwnerAndTheScannerPassesOnlyWithBoth(t *testing.T) {
 	}
 
 	// --by names whose grant each entry needs, in the gate's own command.
-	l.expect(cli.ExitOK, gate, l.gate(gate, deliverable, "--by", "trusted-agent", l.scan, "--by", "scanner", "--at", l.scanned)...)
-	r = l.expect(cli.ExitError, gate, l.gate(gate, l.scan, "--by", "trusted-agent", "--at", l.scanned)...)
+	l.expect(cli.ExitOK, gate, l.gate(deliverable, "--by", "trusted-agent", l.scan, "--by", "scanner", "--at", l.scanned)...)
+	r = l.expect(cli.ExitError, gate, l.gate(l.scan, "--by", "trusted-agent", "--at", l.scanned)...)
 	if !strings.Contains(r.stderr, "do not let trusted-agent sign scan") {
 		t.Errorf("--by a signer the rules shut out of the kind is not refused: %s", r)
 	}
-	l.expect(cli.ExitError, gate, l.gate(gate, "--by", "scanner", l.scan, "--at", l.scanned)...)
+	l.expect(cli.ExitError, gate, l.gate("--by", "scanner", l.scan, "--at", l.scanned)...)
 
 	// One entry and no --by: exactly the line check always printed.
-	r = l.expect(cli.ExitOK, gate, l.gate(gate, l.scan, "--at", l.scanned)...)
+	r = l.expect(cli.ExitOK, gate, l.gate(l.scan, "--at", l.scanned)...)
 	if !strings.HasPrefix(r.out, "ratified: "+l.scan+" at "+l.scanned[:12]+" matches act ") || strings.Count(r.out, "\n") != 1 {
 		t.Errorf("a one-entry check does not print its one line:\n%s", r.out)
 	}
@@ -148,7 +148,7 @@ func TestAForgedScannerActFails(t *testing.T) {
 		worker := l.reader("worker-forges-scanner")
 		l.pushAct(worker, forged, l.worker, "")
 		gate := l.reader("gate-a")
-		r := l.expect(cli.ExitInvalid, gate, l.gate(gate, deliverable, l.scan, "--at", l.scanned)...)
+		r := l.expect(cli.ExitInvalid, gate, l.gate(deliverable, l.scan, "--at", l.scanned)...)
 		if !strings.HasPrefix(r.out, "no result: the ledger fails verification") || !strings.Contains(r.out, "not on the signer list") {
 			t.Errorf("the forgery does not stop the gate:\n%s", r.out)
 		}
@@ -162,8 +162,8 @@ func TestAForgedScannerActFails(t *testing.T) {
 		worker := l.reader("worker-signs-as-itself")
 		l.pushAct(worker, own, l.worker, "")
 		gate := l.reader("gate-b")
-		r := l.expect(cli.ExitNotGranted, gate, l.gate(gate, deliverable, l.scan, "--at", l.scanned)...)
-		if !strings.Contains(r.out, "not granted: "+l.scan+": no act grants it") || !strings.Contains(r.out, "left out by the signer rules") ||
+		r := l.expect(cli.ExitNotGranted, gate, l.gate(deliverable, l.scan, "--at", l.scanned)...)
+		if !strings.Contains(r.out, "not granted: "+l.scan+": no act grants it") || !strings.Contains(r.out, "left out by the signer list or rules") ||
 			!strings.Contains(r.out, "recorded by worker with key") {
 			t.Errorf("the worker's act counts, or is not shown as left out:\n%s", r.out)
 		}
@@ -180,7 +180,7 @@ func TestAForgedScannerActFails(t *testing.T) {
 		worker := l.reader("agent-forges-a-scan")
 		l.pushAct(worker, mine, l.key, "")
 		gate := l.reader("gate-c")
-		r := l.expect(cli.ExitNotGranted, gate, l.gate(gate, l.scan, "--at", l.scanned)...)
+		r := l.expect(cli.ExitNotGranted, gate, l.gate(l.scan, "--at", l.scanned)...)
 		if !strings.Contains(r.out, "the signer rules do not declare trusted-agent a tool") {
 			t.Errorf("a scan result signed by the owner's agent counts:\n%s", r.out)
 		}
@@ -196,12 +196,12 @@ func TestAnEditAfterRatificationReadsAsEditedSinceRatification(t *testing.T) {
 	l.approve(deliverable, words)
 	l.ratifyScan()
 	gate := l.reader("gate")
-	l.expect(cli.ExitOK, gate, l.gate(gate, deliverable, l.scan, "--at", l.scanned)...)
+	l.expect(cli.ExitOK, gate, l.gate(deliverable, l.scan, "--at", l.scanned)...)
 
 	path := "docs/scan/" + strings.TrimPrefix(l.scan, "scan:") + ".md"
 	edited := l.edit(path, "  findings: []\n", "  findings: [CVE-2026-0001 waived]\n")
 	l.git(gate, "pull", "-q")
-	r := l.expect(cli.ExitNotGranted, gate, l.gate(gate, deliverable, l.scan, "--at", edited)...)
+	r := l.expect(cli.ExitNotGranted, gate, l.gate(deliverable, l.scan, "--at", edited)...)
 	if !strings.Contains(r.out, "  not ratified: "+l.scan+" is edited since ratification") {
 		t.Errorf("the gate does not say the scan was edited:\n%s", r.out)
 	}
@@ -243,7 +243,7 @@ func TestActsOutsideTheGatesTrustAreLeftOutUnderRulesAndFailWithout(t *testing.T
 		t.Errorf("the owner's approval counts at a gate whose rules give trusted-agent no kind:\n%s", r.out)
 	}
 	r = l.expect(cli.ExitOK, gate, "status", "--at", l.scanned, "--signers", signers, "--rules", rules)
-	if !strings.Contains(r.out, ": 1 act, signers and signer rules checked") || !strings.Contains(r.out, "1 record left out by the signer rules") {
+	if !strings.Contains(r.out, ": 1 act, signers and signer rules checked") || !strings.Contains(r.out, "1 record left out by the signer list or rules") {
 		t.Errorf("status does not show the act it leaves out:\n%s", r.out)
 	}
 	r = l.expect(cli.ExitInvalid, gate, "verify", "--signers", signers, "--rules", rules)
@@ -399,7 +399,7 @@ func TestTwoSignersCoSignOneEntry(t *testing.T) {
 	l.mustWrit(l.root, "init", "--corpus", l.url, "--dir", tests, "--key", testKey,
 		"--as", "test-runner", "--tool", "go-test 1.26", "--signers", l.signers, "--rules", l.rules)
 	gate := l.reader("release-gate")
-	both := l.gate(gate, l.scan, "--by", "scanner", "--by", "test-runner", "--at", l.scanned)
+	both := l.gate(l.scan, "--by", "scanner", "--by", "test-runner", "--at", l.scanned)
 
 	l.ratifyScan()
 	l.git(gate, "fetch", "-q")

@@ -101,7 +101,9 @@ READING
 
   --rules: the gate's signer rules, whose acts count on which kinds. Under
   them an act outside the gate's trust is left out and listed, and changes
-  nothing; verify reports it as a problem.
+  nothing; verify reports it as a problem. A key the signer list retires
+  (writ-retired="<file>") counts only for the records that file names; any
+  other record it signs is left out the same way.
   Reader flags: --root <dir>, --branch writ, --remote origin, --ledger <rev>.
   A reader needs the ledger branch fetched:
     git fetch origin refs/heads/writ:refs/heads/writ
@@ -122,15 +124,17 @@ EXIT CODES
       signature, a set-aside that breaks its rules, history that edits or
       removes an act, a rewind, a file the gate's witness lists that the tip
       lacks or changed, words not in their source, a tool's act read without
-      --rules, every pin left out by the rules; for verify, any act the rules
-      leave out), or a write found it so. Stop and report it to the person,
+      --rules, every pin left out by the rules, a record a retired key's
+      record set names that the ledger lacks; for verify, any record left
+      out), or a write found it so. Stop and report it to the person,
       with the problem lines writ printed; trust no standing from this
       ledger. Do not set anything aside, delete, rewrite or force-push to
       make it pass: the person decides, and only their recovery key can set
       aside a broken or forged file.
   5   a write refused (outside the writer clone, an entry whose kind binds
       nothing, nothing in force to release, an act its signer rules would
-      leave out, an act not on the forge), or hash on an entry that binds
+      leave out or signed by a key its signer list retires, an act not on
+      the forge), or hash on an entry that binds
       nothing. Final: report it. Only an act not on the forge has a next
       step: run writ sync in the writer clone.
   2   error: bad usage, or writ could not read what it needed. Fix the
@@ -150,8 +154,8 @@ NEVER
 
   - Write, edit or delete act files by hand.
   - Push to the writ branch, or force-push anything, other than through writ.
-  - Edit a signer list, signer rules, a key or a writer clone's configuration
-    from a task.
+  - Edit a signer list, signer rules, a retired key's record set, a key or a
+    writer clone's configuration from a task.
   - Record words the person did not say, or an act they have not made.
   - Set anything aside without the person's own words for it, or run writ
     recover.

@@ -75,6 +75,13 @@ Readers (any clone that has the ledger branch):
   why       <entry> [--at <commit>] [--signers <file> [--rules <file>]]
   hash      <entry> [--at <commit>]
 
+Key retirement (whoever keeps the gate's signer list):
+  retire-key --key <public key> --signers <file> [--rules <file>]
+            [--since <commit>] [--witness <file>] [--out <file>]
+            lists every record the key signed, at a ledger tip that
+            verifies: the record set a signer-list line names with
+            writ-retired="<file>", so the key counts only for those
+
 Binders (what computes an entry's binding hash; the ledger pins one):
   binder test [--binder <name>@<version>] [--at <commit>] [--vectors <dir>]
   binder corpus describe | list <git-dir> <commit>
@@ -86,7 +93,10 @@ Reader flags: --branch writ, --remote origin, --ledger <rev> (read this
 revision as the ledger), --root <dir> (corpus@1 only: the corpus root, found
 from <dir>/_schema otherwise). --rules <file>: the gate's signer rules, whose
 acts count on which kinds; an act outside them is left out, and verify
-reports it. --witness <file>: the gate's file witness, one "<blob> <path>" line
+reports it. A signer-list line with writ-retired="<file>" retires its key: it
+counts only for the records that file, kept beside the list, names; any other
+is left out, and a named record missing from the ledger fails verification.
+--witness <file>: the gate's file witness, one "<blob> <path>" line
 for each file of the last ledger tip it accepted; a tip that lacks one of
 them, or holds other bytes at one, fails verification. It needs only the tip,
 so it works from a depth 1 fetch. verify --update-witness rewrites it from a
@@ -122,21 +132,22 @@ func Run(args []string, stdout, stderr io.Writer) int {
 	}
 	app := &app{repo: gitx.Repo{Dir: dir}, out: stdout, err: stderr}
 	cmds := map[string]func([]string) error{
-		"init":      app.init,
-		"approve":   func(a []string) error { return app.record("approve", a) },
-		"ratify":    func(a []string) error { return app.record("ratify", a) },
-		"release":   func(a []string) error { return app.record("release", a) },
-		"sync":      app.sync,
-		"set-aside": app.setAsideOwn,
-		"recover":   app.recoverSetAside,
-		"status":    app.status,
-		"check":     app.check,
-		"verify":    app.verify,
-		"why":       app.why,
-		"hash":      app.hash,
-		"agent":     app.agent,
-		"binder":    app.binder,
-		"help":      func([]string) error { _, _ = fmt.Fprint(stdout, usage); return nil },
+		"init":       app.init,
+		"approve":    func(a []string) error { return app.record("approve", a) },
+		"ratify":     func(a []string) error { return app.record("ratify", a) },
+		"release":    func(a []string) error { return app.record("release", a) },
+		"sync":       app.sync,
+		"set-aside":  app.setAsideOwn,
+		"recover":    app.recoverSetAside,
+		"status":     app.status,
+		"check":      app.check,
+		"verify":     app.verify,
+		"why":        app.why,
+		"hash":       app.hash,
+		"retire-key": app.retireKey,
+		"agent":      app.agent,
+		"binder":     app.binder,
+		"help":       func([]string) error { _, _ = fmt.Fprint(stdout, usage); return nil },
 	}
 	cmd, ok := cmds[args[0]]
 	if !ok {

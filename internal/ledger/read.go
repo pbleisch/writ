@@ -15,6 +15,8 @@ import (
 	"slices"
 	"sort"
 
+	"golang.org/x/crypto/ssh"
+
 	"github.com/pbleisch/writ/internal/act"
 	"github.com/pbleisch/writ/internal/gitx"
 	"github.com/pbleisch/writ/internal/ids"
@@ -381,7 +383,7 @@ func (t Trust) Check() error {
 // problem: the act is broken, or forges an identity the list knows. A reason
 // without an error is an act the signer rules leave out.
 func (t Trust) Act(rec act.Record) (string, error) {
-	why, err := t.verify(rec.Sig, rec.Act.RecordedBy, rec.Act.Canonical(), act.Namespace)
+	why, err := t.verify(rec.Act.Path(), rec.Sig, rec.Act.RecordedBy, rec.Act.Canonical(), act.Namespace)
 	if err != nil || why != "" {
 		return why, err
 	}
@@ -396,7 +398,7 @@ func (t Trust) Act(rec act.Record) (string, error) {
 
 // Pin says whether a reader with this trust counts a pin, as Act does.
 func (t Trust) Pin(p act.PinRecord) (string, error) {
-	why, err := t.verify(p.Sig, p.Pin.RecordedBy, p.Pin.Canonical(), act.Namespace)
+	why, err := t.verify(p.Pin.Path(), p.Sig, p.Pin.RecordedBy, p.Pin.Canonical(), act.Namespace)
 	if err != nil || why != "" {
 		return why, err
 	}
@@ -414,7 +416,7 @@ func (t Trust) Pin(p act.PinRecord) (string, error) {
 // acts could.
 func (t Trust) Aside(rec act.AsideRecord) (string, error) {
 	a := rec.Aside
-	why, err := t.verify(rec.Sig, a.RecordedBy, a.Canonical(), a.Namespace())
+	why, err := t.verify(a.Path(), rec.Sig, a.RecordedBy, a.Canonical(), a.Namespace())
 	if err != nil || why != "" || a.Authority == act.Recovery {
 		return why, err
 	}
@@ -435,8 +437,9 @@ func (t Trust) Aside(rec act.AsideRecord) (string, error) {
 // record by a principal the list does not name, signed by a key it does not
 // hold, is outside the gate's trust and left out; a known key under another
 // name, or a known name under another key, is a forgery. A recovery record's
-// key must be listed for its namespace by name.
-func (t Trust) verify(armored, principal string, canonical []byte, namespace string) (string, error) {
+// key must be listed for its namespace by name. A record signed by a key the
+// list retires is left out unless its path is in the key's record set.
+func (t Trust) verify(path, armored, principal string, canonical []byte, namespace string) (string, error) {
 	sig, err := sshsig.Parse(armored)
 	if err != nil {
 		return "", err
@@ -457,6 +460,11 @@ func (t Trust) verify(armored, principal string, canonical []byte, namespace str
 	}
 	if err := sig.Verify(canonical, namespace); err != nil {
 		return "", err
+	}
+	if why == "" && t.Signers != nil {
+		if r := t.Signers.Retired(sig.PublicKey); r != nil && !r.Holds(path) {
+			why = fmt.Sprintf("signed with key %s, which the signer list retires, and outside its record set %s", sshsig.Fingerprint(sig.PublicKey), r.File)
+		}
 	}
 	return why, nil
 }
@@ -516,6 +524,9 @@ func (l *Ledger) Admit(t Trust) {
 	sort.Slice(counted, func(i, j int) bool { return counted[i].Aside.Path() < counted[j].Aside.Path() })
 	l.Asides = counted
 	l.setAside()
+	// After setAside, so no set-aside can clear them: they are the gate's
+	// configuration disagreeing with the ledger.
+	l.Problems = append(l.Problems, l.missingRetired(t)...)
 
 	// A ledger with no pin reads as corpus@1 because it was made before pins.
 	// One whose every pin is left out is not that ledger: its binder is
@@ -524,6 +535,63 @@ func (l *Ledger) Admit(t Trust) {
 	if len(l.Pins) == 0 && leftOutPins {
 		l.Problems = append(l.Problems, Problem{Detail: "the signer rules leave out every pin on the ledger, so the binder it pins is unknown here; name who may pin on a pin line"})
 	}
+}
+
+// missingRetired are the records a retired key's record set names that are
+// not on the tip. The set was listed at a verified tip, so a record missing
+// from it was removed since, or the set names a file the ledger never held;
+// either way this reader cannot vouch for the tip.
+func (l *Ledger) missingRetired(t Trust) []Problem {
+	if t.Signers == nil {
+		return nil
+	}
+	onTip := map[string]bool{}
+	for _, f := range l.Files {
+		if IsRecordPath(f.Path) {
+			onTip[f.Path] = true
+		}
+	}
+	var out []Problem
+	for _, r := range t.Signers.Retirements() {
+		for _, p := range r.Paths {
+			if !onTip[p] {
+				out = append(out, Problem{Path: p, Detail: fmt.Sprintf("the record set %s of retired key %s lists it, and the ledger holds no such record", r.File, sshsig.Fingerprint(r.Key))})
+			}
+		}
+	}
+	return out
+}
+
+// IsRecordPath reports whether path is where the ledger keeps an act, a pin
+// or a set-aside.
+func IsRecordPath(path string) bool {
+	return actPath.MatchString(path) || pinPath.MatchString(path) || asidePath.MatchString(path)
+}
+
+// SignedBy are the paths of every act, pin and set-aside on the ledger signed
+// with key, sorted: what a retired key's record set lists. It reads the ledger
+// as Read returns it, before Admit sorts anything out, so a record set aside
+// is listed too. A record whose signature does not parse is skipped: Admit
+// finds it a problem.
+func (l *Ledger) SignedBy(key ssh.PublicKey) []string {
+	want := string(key.Marshal())
+	var out []string
+	add := func(path, armored string) {
+		if sig, err := sshsig.Parse(armored); err == nil && string(sig.PublicKey.Marshal()) == want {
+			out = append(out, path)
+		}
+	}
+	for _, r := range l.Records {
+		add(r.Act.Path(), r.Sig)
+	}
+	for _, p := range l.Pins {
+		add(p.Pin.Path(), p.Sig)
+	}
+	for _, a := range l.Asides {
+		add(a.Aside.Path(), a.Sig)
+	}
+	sort.Strings(out)
+	return out
 }
 
 // setAside takes the target of every counted set-aside out of the records,

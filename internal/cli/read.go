@@ -171,13 +171,14 @@ func (a *app) asideBy(r act.AsideRecord, indent string) {
 	a.printf("%s  words: %q\n%s  source: %s\n", indent, r.Aside.Words, indent, r.Aside.Source)
 }
 
-// leftOut lists acts and pins the signer rules leave out. They fail nothing,
-// so they are shown, never counted.
+// leftOut lists records the signer rules leave out, and those signed by a
+// retired key outside its record set. They fail nothing but verify, so they
+// are shown, never counted.
 func (a *app) leftOut(out []ledger.LeftOut) {
 	if len(out) == 0 {
 		return
 	}
-	a.printf("\n%d record%s left out by the signer rules, counting for nothing here:\n", len(out), plural(len(out), "", "s"))
+	a.printf("\n%d record%s left out by the signer list or rules, counting for nothing here:\n", len(out), plural(len(out), "", "s"))
 	for _, o := range out {
 		a.printf("  %s\n", o)
 	}
@@ -550,27 +551,9 @@ func (a *app) verify(args []string) error {
 	if err != nil {
 		return err
 	}
-	l, trust, err := rd.ledger()
+	l, trust, problems, err := a.verification(rd, since)
 	if err != nil {
 		return err
-	}
-	problems := l.Problems
-	// verify leaves nothing out: an act or a pin the rules would leave out of
-	// an answer is one nobody may make.
-	for _, out := range l.LeftOut {
-		problems = append(problems, ledger.Problem{Path: out.Path, Detail: out.Detail})
-	}
-	history, err := ledger.AppendOnly(a.repo, l.Ref.Tip)
-	if err != nil {
-		return err
-	}
-	problems = append(problems, history...)
-	if since != "" {
-		w, err := ledger.Witness(a.repo, since, l.Ref.Tip)
-		if err != nil {
-			return err
-		}
-		problems = append(problems, w...)
 	}
 	if sources != "" {
 		// A file set aside is checked no further; the set-aside's own words
@@ -632,6 +615,35 @@ func (a *app) verify(args []string) error {
 	}
 	a.listSetAside(l.SetAside)
 	return nil
+}
+
+// verification reads the ledger and finds every problem verify reports but
+// the sources': the reader's, every record left out, a history that does not
+// only add, and with since, a rewind past it.
+func (a *app) verification(rd *reader, since string) (*ledger.Ledger, ledger.Trust, []ledger.Problem, error) {
+	l, trust, err := rd.ledger()
+	if err != nil {
+		return nil, trust, nil, err
+	}
+	problems := slices.Clone(l.Problems)
+	// verify leaves nothing out: a record the signer list or rules would leave
+	// out of an answer is one nobody may make.
+	for _, out := range l.LeftOut {
+		problems = append(problems, ledger.Problem{Path: out.Path, Detail: out.Detail})
+	}
+	history, err := ledger.AppendOnly(a.repo, l.Ref.Tip)
+	if err != nil {
+		return nil, trust, nil, err
+	}
+	problems = append(problems, history...)
+	if since != "" {
+		w, err := ledger.Witness(a.repo, since, l.Ref.Tip)
+		if err != nil {
+			return nil, trust, nil, err
+		}
+		problems = append(problems, w...)
+	}
+	return l, trust, problems, nil
 }
 
 // pinNote says how the ledger came to read as its binder.

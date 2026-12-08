@@ -49,7 +49,8 @@ version 1) and `corpus@1`'s hash are fixed within their versions: a change to
 either is a new version, and old acts keep verifying. The command line may
 still change. writ 0.1.0 gives no result (exit 4) on a ledger holding a
 set-aside, so upgrade every reader before the first one is recorded (see
-"Setting aside").
+"Setting aside"), and refuses a signer list that retires a key (exit 2), so
+upgrade every gate before retiring one (see "Retiring a key").
 
 ## Driving writ from a script or agent
 
@@ -245,11 +246,15 @@ Every reader runs the binder the ledger pins: built in, or
 another name or version, or prints an answer that breaks the contract is an
 error (exit 2), never a pass.
 
-The signer list is ssh-keygen's allowed-signers format. writ reads exact
-principals and the `namespaces="..."` option, and refuses every other option
-(`cert-authority`, `valid-after`, `valid-before`) and principal patterns rather
-than read them as something looser. A recovery key is a line that names
-`writ-recover@v1` in its `namespaces=` option (see "Setting aside").
+The signer list is ssh-keygen's allowed-signers format, with one writ
+extension. writ reads exact principals, the `namespaces="..."` option and its
+own `writ-retired="<file>"` option, which retires a key (see "Retiring a
+key"), and refuses every other option (`cert-authority`, `valid-after`,
+`valid-before`) and principal patterns rather than read them as something
+looser. ssh-keygen refuses `writ-retired`, so a list that retires a key is
+writ's dialect; readers verify signatures themselves, and the writer uses
+ssh-keygen only to sign. A recovery key is a line that names `writ-recover@v1`
+in its `namespaces=` option (see "Setting aside").
 
 `verify --sources <dir>` maps a source `scheme:path` to the file
 `<dir>/scheme/path` (and a source with no scheme to `<dir>/path`). Words match
@@ -459,6 +464,58 @@ Listing the owner's own key with both namespaces,
 owner's writer clear problem files itself. That is a deployment setting and a
 weaker one: the default is a separate recovery key.
 
+## Retiring a key
+
+Removing a key from the signer list makes every act and pin it signed a
+problem, so the gate gives no result; keeping it listed lets whoever still
+holds it keep acting. Retire it instead: the key keeps counting for the
+records it signed up to the retirement, and for nothing it signs after. The
+cut is a frozen set of records, never a date, because an act's time is its
+signer's own claim.
+
+```sh
+# From a gate clone, with the signer list that still lists the old key: list
+# every record it signed, at a ledger tip that verifies.
+writ retire-key --key k1.pub --signers gate/signers [--rules gate/rules] \
+  --out gate/trusted-agent-k1.records
+
+# gate/signers: the new key, and the old key's line marked retired
+trusted-agent ssh-ed25519 AAAA...K2
+trusted-agent writ-retired="trusted-agent-k1.records" ssh-ed25519 AAAA...K1
+```
+
+`retire-key` verifies the ledger first, as `verify` does with the same
+`--signers`, `--rules`, `--since` and `--witness`, and lists nothing from a tip
+that fails (exit 4). The record set holds one ledger path per line, every act,
+pin and set-aside the key signed, those set aside included, after comment
+lines naming the key and the tip. It prints the signer-list line to use. The
+file lives beside the signer list, named relative to it, and is reviewed with
+it; it is never on the ledger, so no record can widen it.
+
+With the key retired:
+
+- A record it signed counts only if its path is in the set. A path is the hash
+  of the record's content, so a record made later, whatever time it claims, is
+  never in it. Any other record it signs is left out of `status`, `check` and
+  `why` (listed, counting for nothing) and is a problem for `verify`.
+- A record the set names that is not on the ledger is a problem (exit 4): the
+  ledger lost a record the gate verified, or the set is wrong.
+- A key is retired on every line that lists it, with one record set; a list
+  that retires it on one line and not another, names a file outside the list's
+  directory, or names a set that is missing or malformed is an error (exit 2).
+- `writ init` refuses a retired key, and a writer whose own signer list
+  retires its key records nothing (exit 5).
+
+A routine rotation: make the new key, list the old key's records, change the
+signer list as above, re-make the writer with the new key (`writ init` on the
+same clone), and take the old key's deploy key off the branch. After a
+compromise, do the same, then review the old key's records in the set from
+the suspected time of compromise, ordered by the ledger commit that added each
+and the forge's push log, never by `at`, and set aside each bad one with the
+recovery key. The recovery key and tools' keys retire the same way. Every
+gate must be on a writ that knows the option before the list changes; a gate
+on an older writ refuses the list rather than counting the key in full.
+
 ## Restoring a ledger
 
 When a gate gives no result (exit 4, or no ledger where there was one), find
@@ -579,10 +636,10 @@ Seeding from a tip that lost files accepts that loss for good.
 |---|---|
 | 0 | ok |
 | 1 | `status`: something granted was edited since its grant |
-| 2 | error: bad usage, or writ could not read what it needed, including a pinned binder that is missing, misnamed or breaks its contract, and a `--witness` file that is missing, unreadable or malformed |
+| 2 | error: bad usage, or writ could not read what it needed, including a pinned binder that is missing, misnamed or breaks its contract, a `--witness` file that is missing, unreadable or malformed, a signer list whose retirement is unclear or whose record set is missing or malformed, and `init` with a retired key |
 | 3 | no ledger in this repository (never reported as an empty one) |
-| 4 | the ledger fails verification: a malformed act, pin or set-aside, a bad or unlisted signature, a set-aside that breaks its rules, a history that edits or removes an act, a rewind, a file the `--witness` lists that the tip lacks or holds other bytes at, words missing from their source or a report that does not match; a tool's act read without `--rules`; under `--rules`, every pin left out, and for `verify`, any act the rules leave out; a write onto such a ledger, or a recovery set-aside that clears none of its problems; or `binder test` found a check the binder fails |
-| 5 | a write refused: outside the writer clone, an entry the binder cannot bind, nothing in force to release, an act not published, an act the writer's own signer rules would leave out, an act or pin that would be stamped more than a day past the writer's clock, a binder init cannot open, a ledger on which init counts no pin (its signer list fails every pin, or its rules leave them all out), a tool's writer with no ledger to adopt, a set-aside of what its authority may not take out (another signer's act or a release by `set-aside`, a counted pin or set-aside by `recover`), a key that is not a recovery key, a set-aside that would add a problem |
+| 4 | the ledger fails verification: a malformed act, pin or set-aside, a bad or unlisted signature, a set-aside that breaks its rules, a history that edits or removes an act, a rewind, a file the `--witness` lists that the tip lacks or holds other bytes at, words missing from their source or a report that does not match; a tool's act read without `--rules`; a record a retired key's record set names that the ledger lacks; under `--rules`, every pin left out; and for `verify`, any record the rules leave out or a retired key signed outside its record set; a write onto such a ledger, or a recovery set-aside that clears none of its problems; or `binder test` found a check the binder fails |
+| 5 | a write refused: outside the writer clone, an entry the binder cannot bind, nothing in force to release, an act not published, an act the writer's own signer rules would leave out or signed by a key its signer list retires, an act or pin that would be stamped more than a day past the writer's clock, a binder init cannot open, a ledger on which init counts no pin (its signer list fails every pin, or its rules leave them all out), a tool's writer with no ledger to adopt, a set-aside of what its authority may not take out (another signer's act or a release by `set-aside`, a counted pin or set-aside by `recover`), a key that is not a recovery key, a set-aside that would add a problem |
 | 10 | `check`: no grant in force for an entry as it is |
 
 A gate should read 0 as a pass, 10 as a fail and anything else as no result.
