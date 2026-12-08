@@ -15,13 +15,12 @@ import (
 	"slices"
 	"sort"
 
-	"golang.org/x/crypto/ssh"
-
 	"github.com/pbleisch/writ/internal/act"
 	"github.com/pbleisch/writ/internal/gitx"
 	"github.com/pbleisch/writ/internal/ids"
 	"github.com/pbleisch/writ/internal/rules"
-	"github.com/pbleisch/writ/internal/sshsig"
+	"github.com/pbleisch/writ/internal/sig"
+	"github.com/pbleisch/writ/internal/signers"
 )
 
 // DefaultBranch is the ledger branch's name. Git refuses a ref component
@@ -352,9 +351,10 @@ func Order(recs []act.Record) {
 // Trust is what a reader trusts: a signer list, and the gate's signer rules
 // when it has them.
 type Trust struct {
-	// Signers is the signer list. Without it, an act or a pin is checked only
-	// to be intact under the key it names.
-	Signers *sshsig.Signers
+	// Signers is the signer list. Without it, a record's signature is not
+	// checked at all: its envelope names its key by fingerprint, and only the
+	// list holds the keys.
+	Signers *signers.Signers
 	// Rules, when set, are the gate's signer rules, and need Signers. Without
 	// them a reader is strict: every act and pin must be signed by a key the
 	// list names for its principal, when there is a list, and a tool's act is
@@ -433,40 +433,43 @@ func (t Trust) Aside(rec act.AsideRecord) (string, error) {
 	return "", nil
 }
 
-// verify checks a record's signature and its signer. Under signer rules, a
-// record by a principal the list does not name, signed by a key it does not
-// hold, is outside the gate's trust and left out; a known key under another
-// name, or a known name under another key, is a forgery. A recovery record's
-// key must be listed for its namespace by name. A record signed by a key the
-// list retires is left out unless its path is in the key's record set.
-func (t Trust) verify(path, armored, principal string, canonical []byte, namespace string) (string, error) {
-	sig, err := sshsig.Parse(armored)
-	if err != nil {
-		return "", err
+// verify checks a record's signature and its signer. The envelope names its
+// key by fingerprint, so without a signer list there is no key to check it
+// against. Under signer rules, a record by a principal the list does not name,
+// signed by a key it does not hold, is outside the gate's trust and left out;
+// a known key under another name, or a known name under another key, is a
+// forgery. The envelope's algorithm must be the listed key's. A recovery
+// record's key must be listed for its namespace by name. A record signed by a
+// key the list retires is left out unless its path is in the key's record
+// set.
+func (t Trust) verify(path string, s act.Sig, principal string, canonical []byte, namespace string) (string, error) {
+	if t.Signers == nil {
+		return "", nil
 	}
-	var why string
+	key, listed := t.Signers.Key(s.Key)
 	switch {
-	case t.Signers == nil:
-	case t.Rules != nil && !t.Signers.Names(principal) && !t.Signers.Holds(sig.PublicKey):
-		why = fmt.Sprintf("recorded by %s with key %s, neither of which the signer list names", principal, sshsig.Fingerprint(sig.PublicKey))
+	case !listed && t.Rules != nil && !t.Signers.Names(principal):
+		return fmt.Sprintf("recorded by %s with key %s, neither of which the signer list names", principal, s.Key), nil
+	case !listed:
+		return "", fmt.Errorf("key %s is not on the signer list", s.Key)
+	case s.Alg != key.Algorithm():
+		return "", fmt.Errorf("the signature names algorithm %s, and the signer list's key %s is %s", s.Alg, s.Key, key.Algorithm())
 	case namespace == act.RecoverNamespace:
-		if err := t.Signers.CheckExplicit(sig, principal, namespace); err != nil {
+		if err := t.Signers.CheckExplicit(key, principal, namespace); err != nil {
 			return "", err
 		}
 	default:
-		if err := t.Signers.Check(sig, principal, namespace); err != nil {
+		if err := t.Signers.Check(key, principal, namespace); err != nil {
 			return "", err
 		}
 	}
-	if err := sig.Verify(canonical, namespace); err != nil {
+	if err := sig.Verify(key, namespace, canonical, s.Value); err != nil {
 		return "", err
 	}
-	if why == "" && t.Signers != nil {
-		if r := t.Signers.Retired(sig.PublicKey); r != nil && !r.Holds(path) {
-			why = fmt.Sprintf("signed with key %s, which the signer list retires, and outside its record set %s", sshsig.Fingerprint(sig.PublicKey), r.File)
-		}
+	if r := t.Signers.Retired(key); r != nil && !r.Holds(path) {
+		return fmt.Sprintf("signed with key %s, which the signer list retires, and outside its record set %s", s.Key, r.File), nil
 	}
-	return why, nil
+	return "", nil
 }
 
 // Admit sorts every record by the reader's trust: one that fails it moves to
@@ -555,7 +558,7 @@ func (l *Ledger) missingRetired(t Trust) []Problem {
 	for _, r := range t.Signers.Retirements() {
 		for _, p := range r.Paths {
 			if !onTip[p] {
-				out = append(out, Problem{Path: p, Detail: fmt.Sprintf("the record set %s of retired key %s lists it, and the ledger holds no such record", r.File, sshsig.Fingerprint(r.Key))})
+				out = append(out, Problem{Path: p, Detail: fmt.Sprintf("the record set %s of retired key %s lists it, and the ledger holds no such record", r.File, r.Key.Fingerprint())})
 			}
 		}
 	}
@@ -571,13 +574,13 @@ func IsRecordPath(path string) bool {
 // SignedBy are the paths of every act, pin and set-aside on the ledger signed
 // with key, sorted: what a retired key's record set lists. It reads the ledger
 // as Read returns it, before Admit sorts anything out, so a record set aside
-// is listed too. A record whose signature does not parse is skipped: Admit
-// finds it a problem.
-func (l *Ledger) SignedBy(key ssh.PublicKey) []string {
-	want := string(key.Marshal())
+// is listed too. A record is matched by the key its envelope names; whether
+// its signature verifies is Admit's question.
+func (l *Ledger) SignedBy(key sig.PublicKey) []string {
+	want := key.Fingerprint()
 	var out []string
-	add := func(path, armored string) {
-		if sig, err := sshsig.Parse(armored); err == nil && string(sig.PublicKey.Marshal()) == want {
+	add := func(path string, s act.Sig) {
+		if s.Key == want {
 			out = append(out, path)
 		}
 	}

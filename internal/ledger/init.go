@@ -13,7 +13,8 @@ import (
 	"github.com/pbleisch/writ/internal/gitx"
 	"github.com/pbleisch/writ/internal/ids"
 	"github.com/pbleisch/writ/internal/rules"
-	"github.com/pbleisch/writ/internal/sshsig"
+	"github.com/pbleisch/writ/internal/sig"
+	"github.com/pbleisch/writ/internal/signers"
 )
 
 // readme is the one non-act file on a ledger branch.
@@ -24,9 +25,9 @@ corpus on this repository's other branches: one signed JSON file per act,
 under acts/<year>/<id>.json, where the id is the SHA-256 of the signed act.
 
 Nothing here is edited by hand. Acts are only ever added, each by the writer
-clone configured for its signer, and every act is signed (ssh-keygen -Y sign -n
-writ-act@v1). pins/ names the binder that computes binding hashes, signed the
-same way; the latest pin is in force. Read standing with: writ status
+clone configured for its signer, and every act is signed by writ under the
+namespace writ-act@v1. pins/ names the binder that computes binding hashes,
+signed the same way; the latest pin is in force. Read standing with: writ status
 `
 
 // InitOptions are writ init's inputs.
@@ -110,38 +111,34 @@ func Init(o InitOptions) (*InitResult, error) {
 	if err != nil {
 		return nil, err
 	}
-	pub, err := sshsig.PublicKeyOf(key)
+	signer, err := SigningKey(key)
+	if errors.Is(err, ErrOpenSSHKey) {
+		return nil, fmt.Errorf("--key %s: %w --alg %s", o.Key, ErrOpenSSHKey, sig.MLDSA65)
+	}
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("--key: %w", err)
 	}
-	sig, err := sshsig.Sign(key, act.Namespace, []byte("writ init probe"))
-	if err != nil {
-		return nil, err
+	// The probe signs as every record will be signed, and Sign verifies it
+	// against the key the signer holds: a key that cannot sign, such as one
+	// of a retired-only algorithm, makes no writer.
+	if _, err := Sign(signer, act.Namespace, []byte("writ init probe")); err != nil {
+		return nil, fmt.Errorf("--key %s: %w", o.Key, err)
 	}
-	parsed, err := sshsig.Parse(sig)
-	if err != nil {
-		return nil, err
-	}
-	if err := parsed.Verify([]byte("writ init probe"), act.Namespace); err != nil {
-		return nil, fmt.Errorf("the key signed a probe that does not verify: %w", err)
-	}
-	if sshsig.Fingerprint(parsed.PublicKey) != sshsig.Fingerprint(pub) {
-		return nil, fmt.Errorf("%s signs as %s, not as its public key %s", o.Key, sshsig.Fingerprint(parsed.PublicKey), sshsig.Fingerprint(pub))
-	}
-	signers, rulesFile := "", ""
+	pub := signer.Public()
+	signerList, rulesFile := "", ""
 	var trust Trust
 	if o.Signers != "" {
-		if signers, err = filepath.Abs(o.Signers); err != nil {
+		if signerList, err = filepath.Abs(o.Signers); err != nil {
 			return nil, err
 		}
-		if trust.Signers, err = sshsig.LoadSigners(signers); err != nil {
+		if trust.Signers, err = signers.LoadSigners(signerList); err != nil {
 			return nil, err
 		}
 		if !trust.Signers.Lists(pub, o.As) {
-			return nil, fmt.Errorf("%s does not list key %s for %s", o.Signers, sshsig.Fingerprint(pub), o.As)
+			return nil, fmt.Errorf("%s does not list key %s for %s", o.Signers, pub.Fingerprint(), o.As)
 		}
 		if r := trust.Signers.Retired(pub); r != nil {
-			return nil, fmt.Errorf("%s retires key %s (its record set is %s), so nothing it signs from now on would count; make the writer with a key the list has not retired", o.Signers, sshsig.Fingerprint(pub), r.File)
+			return nil, fmt.Errorf("%s retires key %s (its record set is %s), so nothing it signs from now on would count; make the writer with a key the list has not retired", o.Signers, pub.Fingerprint(), r.File)
 		}
 	}
 	if o.Rules != "" {
@@ -204,7 +201,7 @@ func Init(o InitOptions) (*InitResult, error) {
 
 	cfg := &Config{
 		Version: 1, Corpus: o.Corpus, Clone: common, Remote: o.Remote, Branch: o.Branch,
-		Base: o.Base, Root: o.Root, Key: key, As: o.As, By: o.By, Tool: o.Tool, Signers: signers, Rules: rulesFile,
+		Base: o.Base, Root: o.Root, Key: key, As: o.As, By: o.By, Tool: o.Tool, Signers: signerList, Rules: rulesFile,
 	}
 	w := &Writer{Repo: r, Cfg: cfg}
 	w.Repo.Env = append(w.Repo.Env, identity(cfg.As)...)
@@ -313,18 +310,22 @@ func clock(now func() time.Time) time.Time {
 	return now()
 }
 
-// SignPin signs a pin with the configured key and checks the result with
-// writ's own verifier, and against the signer list and rules when there are
-// any, before anything is committed.
+// SignPin signs a pin with the configured key, which verifies the signature,
+// and checks the result against the signer list and rules when there are any,
+// before anything is committed.
 func SignPin(cfg *Config, p act.Pin, trust Trust) (act.PinRecord, error) {
 	if err := p.Validate(); err != nil {
 		return act.PinRecord{}, err
 	}
-	armored, err := sshsig.Sign(cfg.Key, act.Namespace, p.Canonical())
+	k, err := cfg.SigningKey()
 	if err != nil {
 		return act.PinRecord{}, err
 	}
-	rec := act.PinRecord{Pin: p, Sig: armored}
+	s, err := Sign(k, act.Namespace, p.Canonical())
+	if err != nil {
+		return act.PinRecord{}, err
+	}
+	rec := act.PinRecord{Pin: p, Sig: s}
 	why, err := trust.Pin(rec)
 	if err != nil {
 		return act.PinRecord{}, fmt.Errorf("the new pin does not verify: %w", err)
@@ -341,7 +342,7 @@ func (c *Config) Trust() (Trust, error) {
 	var t Trust
 	var err error
 	if c.Signers != "" {
-		if t.Signers, err = sshsig.LoadSigners(c.Signers); err != nil {
+		if t.Signers, err = signers.LoadSigners(c.Signers); err != nil {
 			return t, fmt.Errorf("signer list: %w", err)
 		}
 	}

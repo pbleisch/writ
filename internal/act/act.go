@@ -23,20 +23,17 @@ import (
 	"github.com/pbleisch/writ/internal/ids"
 )
 
-// Version is the record format version this writ writes, the act's "v".
-// Version 2 records the verb used and the binder that computed the hash.
-// Version 1 acts (no verb, "norm": 1 in place of a binder) are still read:
-// their hash is corpus@1's.
+// Version is the record format version this writ writes and reads, the act's
+// "v". Version 3 is signed in writ's own envelope (see [Sig]); versions 1
+// and 2, signed with SSH signatures, are not read.
 //
-// A version 2 act is a person's act (by, words) or a tool's act (tool,
-// result, report); its keys tell which.
-const Version = 2
+// An act is a person's act (by, words) or a tool's act (tool, result,
+// report); its keys tell which.
+const Version = 3
 
-// Legacy is the first record format, read and never written.
-const Legacy = 1
-
-// Namespace is the SSH signature namespace every act is signed under, so an
-// act signature can never be replayed as a git commit or any other signature.
+// Namespace is the signature namespace every act is signed under: the FIPS
+// 204 or FIPS 205 context string, so an act's signature can never stand for
+// any other signature.
 const Namespace = "writ-act@v1"
 
 // Kinds. A grant or a retire is what an act does to standing; the verb is the
@@ -77,18 +74,15 @@ const TimeFormat = "2006-01-02T15:04:05Z"
 type Act struct {
 	V    int
 	Kind string
-	// Verb is the command the person used: approve, ratify or release. A
-	// version 1 act has none.
+	// Verb is the command the person used: approve, ratify or release.
 	Verb string
 	// Entry is the entry's id, "kind:slug" (see package ids).
 	Entry string
 	// Hash is the entry's binding hash when granted, and Binder the binder
-	// that computed it ("name@version"). A version 1 grant carries Norm 1 in
-	// place of a binder, which reads as corpus@1. A retire carries none of
-	// them: it ends standing whatever the content says.
+	// that computed it ("name@version"). A retire carries neither: it ends
+	// standing whatever the content says.
 	Hash   string
 	Binder string
-	Norm   int
 	// AtCommit is the commit the hash was computed at.
 	AtCommit string
 	// At is when the act happened, in TimeFormat.
@@ -123,11 +117,8 @@ func (a Act) Who() string {
 
 // BinderOf is the binder whose hash a grant names, "" for a retire.
 func (a Act) BinderOf() string {
-	switch {
-	case a.Kind != Grant:
+	if a.Kind != Grant {
 		return ""
-	case a.V == Legacy:
-		return ids.Corpus.String()
 	}
 	return a.Binder
 }
@@ -141,19 +132,17 @@ type field struct {
 }
 
 // fields returns the act's keys in canonical (sorted) order. A retire omits
-// the hash and what computed it; a version 1 act has no verb and records norm
-// where version 2 records the binder; a tool's act has its own keys.
+// the hash and what computed it; a tool's act has its own keys.
 func (a Act) fields() []field {
 	if a.IsTool() {
 		return a.toolFields()
 	}
 	grant := a.Kind != Retire
-	legacy := a.V == Legacy
 	out := []field{
 		{key: "at", str: a.At},
 		{key: "at_commit", str: a.AtCommit},
 	}
-	if grant && !legacy {
+	if grant {
 		out = append(out, field{key: "binder", str: a.Binder})
 	}
 	out = append(out,
@@ -163,19 +152,14 @@ func (a Act) fields() []field {
 	if grant {
 		out = append(out, field{key: "hash", str: a.Hash})
 	}
-	out = append(out, field{key: "kind", str: a.Kind})
-	if grant && legacy {
-		out = append(out, field{key: "norm", num: a.Norm, isN: true})
-	}
-	out = append(out,
+	return append(out,
+		field{key: "kind", str: a.Kind},
 		field{key: "recorded_by", str: a.RecordedBy},
 		field{key: "source", str: a.Source},
 		field{key: "v", num: a.V, isN: true},
+		field{key: "verb", str: a.Verb},
+		field{key: "words", str: a.Words},
 	)
-	if !legacy {
-		out = append(out, field{key: "verb", str: a.Verb})
-	}
-	return append(out, field{key: "words", str: a.Words})
 }
 
 // toolFields are a tool's act's keys, sorted: the tool, its result and its
@@ -252,17 +236,11 @@ var (
 
 // Validate reports the first way an act is not well formed.
 func (a Act) Validate() error {
-	switch a.V {
-	case Version:
-		if err := a.validV2(); err != nil {
-			return err
-		}
-	case Legacy:
-		if err := a.validV1(); err != nil {
-			return err
-		}
-	default:
-		return fmt.Errorf("v is %d, and this writ reads versions %d and %d", a.V, Legacy, Version)
+	if a.V != Version {
+		return fmt.Errorf("v is %d, and this writ reads act version %d", a.V, Version)
+	}
+	if err := a.validVerb(); err != nil {
+		return err
 	}
 	if a.Kind == Grant && !hexHash.MatchString(a.Hash) {
 		return fmt.Errorf("hash %q is not sha256:<64 hex>", a.Hash)
@@ -299,10 +277,7 @@ func (a Act) Validate() error {
 	return nil
 }
 
-func (a Act) validV2() error {
-	if a.Norm != 0 {
-		return errors.New("a version 2 act names its binder, not a norm")
-	}
+func (a Act) validVerb() error {
 	kind := KindOf(a.Verb)
 	if kind == "" {
 		return fmt.Errorf("verb %q is not %s, %s or %s", a.Verb, Approve, Ratify, Release)
@@ -328,9 +303,6 @@ func (a Act) validV2() error {
 // validTool checks what a tool's act carries in place of a person and their
 // words: the tool, a one-line result, the report's digest and its source.
 func (a Act) validTool() error {
-	if a.V != Version {
-		return fmt.Errorf("a tool's act is version %d", Version)
-	}
 	if a.By != "" || a.Words != "" {
 		return errors.New("a tool's act carries the tool and its result, not a person or words")
 	}
@@ -341,25 +313,6 @@ func (a Act) validTool() error {
 	}
 	if !hexHash.MatchString(a.Report) {
 		return fmt.Errorf("report %q is not sha256:<64 hex>", a.Report)
-	}
-	return nil
-}
-
-func (a Act) validV1() error {
-	if a.Verb != "" || a.Binder != "" {
-		return errors.New("a version 1 act carries no verb and no binder")
-	}
-	switch a.Kind {
-	case Grant:
-		if a.Norm != 1 {
-			return fmt.Errorf("norm is %d, and a version 1 grant is norm 1", a.Norm)
-		}
-	case Retire:
-		if a.Hash != "" || a.Norm != 0 {
-			return errors.New("a retire carries no hash")
-		}
-	default:
-		return fmt.Errorf("kind %q is neither %s nor %s", a.Kind, Grant, Retire)
 	}
 	return nil
 }

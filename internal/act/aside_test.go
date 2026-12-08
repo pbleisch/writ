@@ -1,11 +1,10 @@
 package act
 
 import (
+	"reflect"
 	"strings"
 	"testing"
 )
-
-const fakeSig = "-----BEGIN SSH SIGNATURE-----\nAAAA\n-----END SSH SIGNATURE-----\n"
 
 // recovery is a recovery set-aside of an act.
 func recovery() Aside {
@@ -29,7 +28,7 @@ func TestASetAsidesBytesAreFixed(t *testing.T) {
 	a := recovery()
 	want := `{"at":"2026-12-08T09:00:00Z","authority":"recovery","by":"Alex","recorded_by":"ledger-recovery",` +
 		`"source":"incident:2026-12-08-forged-act","target":"` + a.Target + `","target_sha256":"` + a.TargetSHA256 + `",` +
-		`"v":1,"words":"this act was forged with the worker's key"}`
+		`"v":2,"words":"this act was forged with the worker's key"}`
 	if got := string(a.Canonical()); got != want {
 		t.Fatalf("canonical bytes\n got %s\nwant %s", got, want)
 	}
@@ -45,7 +44,7 @@ func TestASetAsidesBytesAreFixed(t *testing.T) {
 	tool.Tool, tool.Result, tool.Report, tool.RecordedBy = "trivy 0.58.1", "the scan was of the wrong commit", "sha256:"+strings.Repeat("01", 32), "scanner"
 	want = `{"at":"2026-12-08T09:00:00Z","authority":"own","recorded_by":"scanner","report":"` + tool.Report + `",` +
 		`"result":"the scan was of the wrong commit","source":"incident:2026-12-08-forged-act","target":"` + tool.Target + `",` +
-		`"target_sha256":"` + tool.TargetSHA256 + `","tool":"trivy 0.58.1","v":1}`
+		`"target_sha256":"` + tool.TargetSHA256 + `","tool":"trivy 0.58.1","v":2}`
 	if got := string(tool.Canonical()); got != want {
 		t.Fatalf("a tool's canonical bytes\n got %s\nwant %s", got, want)
 	}
@@ -63,17 +62,17 @@ func TestASetAsideFileRoundTripsAndNothingElseParses(t *testing.T) {
 		t.Tool, t.Result, t.Report = "trivy 0.58.1", "wrong commit", "sha256:"+strings.Repeat("01", 32)
 		return t
 	}()} {
-		r := AsideRecord{Aside: a, Sig: fakeSig}
+		r := AsideRecord{Aside: a, Sig: fakeSig()}
 		got, err := ParseAside(a.Path(), r.File())
 		if err != nil {
 			t.Fatalf("ParseAside: %v\n%s", err, r.File())
 		}
-		if got != r {
+		if !reflect.DeepEqual(got, r) {
 			t.Errorf("round trip changed the record:\n got %+v\nwant %+v", got, r)
 		}
 		for name, data := range map[string]string{
 			"re-indented":  strings.ReplaceAll(string(r.File()), "    ", "  "),
-			"an extra key": strings.Replace(string(r.File()), `"v": 1`, `"v": 1, "x": 1`, 1),
+			"an extra key": strings.Replace(string(r.File()), `"v": 2`, `"v": 2, "x": 1`, 1),
 		} {
 			if _, err := ParseAside(a.Path(), []byte(data)); err == nil {
 				t.Errorf("%s parsed", name)
@@ -87,7 +86,8 @@ func TestASetAsideFileRoundTripsAndNothingElseParses(t *testing.T) {
 
 func TestValidateRefusesWhatASetAsideCannotSay(t *testing.T) {
 	for name, mutate := range map[string]func(*Aside){
-		"another version":          func(a *Aside) { a.V = 2 },
+		"version 1":                func(a *Aside) { a.V = 1 },
+		"a later version":          func(a *Aside) { a.V = 3 },
 		"no authority":             func(a *Aside) { a.Authority = "" },
 		"an unknown authority":     func(a *Aside) { a.Authority = "admin" },
 		"no target":                func(a *Aside) { a.Target = "" },
@@ -125,7 +125,7 @@ func TestValidateRefusesWhatASetAsideCannotSay(t *testing.T) {
 func TestDescribeSaysWhatAFileAppearsToBe(t *testing.T) {
 	rel := sample()
 	rel.Kind, rel.Verb, rel.Hash, rel.Binder = Retire, Release, "", ""
-	file := Record{Act: rel, Sig: fakeSig}.File()
+	file := Record{Act: rel, Sig: fakeSig()}.File()
 
 	what, entry := Describe(rel.Path(), file)
 	if what != "a release of deliverable:feeder-step-one by Alex, recorded by trusted-agent" || entry != rel.Entry {
@@ -139,11 +139,11 @@ func TestDescribeSaysWhatAFileAppearsToBe(t *testing.T) {
 		t.Errorf("a mangled release reads %q, %q", what, entry)
 	}
 	g := sample()
-	if what, _ := Describe(g.Path(), Record{Act: g, Sig: fakeSig}.File()); what != "an approval of deliverable:feeder-step-one by Alex, recorded by trusted-agent" || IsRelease(what) {
+	if what, _ := Describe(g.Path(), Record{Act: g, Sig: fakeSig()}.File()); what != "an approval of deliverable:feeder-step-one by Alex, recorded by trusted-agent" || IsRelease(what) {
 		t.Errorf("an approval reads %q", what)
 	}
 	p := Pin{V: PinVersion, Binder: "corpus@1", At: "2026-12-08T09:00:00Z", RecordedBy: "trusted-agent"}
-	if what, _ := Describe(p.Path(), PinRecord{Pin: p, Sig: fakeSig}.File()); what != "a pin of binder corpus@1, recorded by trusted-agent" {
+	if what, _ := Describe(p.Path(), PinRecord{Pin: p, Sig: fakeSig()}.File()); what != "a pin of binder corpus@1, recorded by trusted-agent" {
 		t.Errorf("a pin reads %q", what)
 	}
 	if what, entry := Describe("notes.txt", []byte("hello")); what != "not a record writ reads" || entry != "" {

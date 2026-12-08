@@ -2,14 +2,14 @@ package ledger
 
 import (
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
 
 	"github.com/pbleisch/writ/internal/act"
 	"github.com/pbleisch/writ/internal/rules"
-	"github.com/pbleisch/writ/internal/sshsig"
+	"github.com/pbleisch/writ/internal/sig"
+	"github.com/pbleisch/writ/internal/signers"
 )
 
 // asideWorld is a ledger read into memory, with the keys to sign onto it: the
@@ -17,33 +17,28 @@ import (
 type asideWorld struct {
 	t                              *testing.T
 	owner, scanner, rescue, worker string
-	signers                        *sshsig.Signers
+	signers                        *signers.Signers
 	l                              *Ledger
 }
 
 func newAsideWorld(t *testing.T) *asideWorld {
 	t.Helper()
-	if _, err := exec.LookPath("ssh-keygen"); err != nil {
-		t.Skip("ssh-keygen is not installed")
-	}
-	t.Setenv("SSH_AUTH_SOCK", "")
 	dir := t.TempDir()
 	w := &asideWorld{t: t, l: &Ledger{targets: map[string][]byte{}}}
 	var lines []string
 	for _, k := range []struct {
 		key    *string
 		name   string
+		alg    sig.Algorithm
 		listed string
 	}{
-		{&w.owner, "trusted-agent", "trusted-agent %s"},
-		{&w.scanner, "scanner", "scanner %s"},
-		{&w.rescue, "ledger-recovery", `ledger-recovery namespaces="writ-recover@v1" %s`},
-		{&w.worker, "worker", ""},
+		{&w.owner, "trusted-agent", sig.MLDSA65, "trusted-agent %s"},
+		{&w.scanner, "scanner", sig.MLDSA65, "scanner %s"},
+		{&w.rescue, "ledger-recovery", sig.SLHDSASHA2128s, `ledger-recovery namespaces="writ-recover@v1" %s`},
+		{&w.worker, "worker", sig.MLDSA65, ""},
 	} {
 		p := filepath.Join(dir, k.name)
-		if out, err := exec.Command("ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-C", k.name, "-f", p).CombinedOutput(); err != nil {
-			t.Fatalf("ssh-keygen: %v\n%s", err, out)
-		}
+		keygen(t, k.alg, p)
 		*k.key = p
 		if k.listed != "" {
 			pub, err := os.ReadFile(p + ".pub")
@@ -53,7 +48,7 @@ func newAsideWorld(t *testing.T) *asideWorld {
 			lines = append(lines, strings.Replace(k.listed, "%s", strings.TrimSpace(string(pub)), 1))
 		}
 	}
-	s, err := sshsig.ParseSigners([]byte(strings.Join(lines, "\n")))
+	s, err := signers.ParseSigners([]byte(strings.Join(lines, "\n")))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -61,13 +56,33 @@ func newAsideWorld(t *testing.T) *asideWorld {
 	return w
 }
 
-func (w *asideWorld) sign(key, namespace string, data []byte) string {
+// keygen writes a new private key file of alg at path, and its public key
+// file beside it, as writ keygen does.
+func keygen(t *testing.T, alg sig.Algorithm, path string) {
+	t.Helper()
+	k, err := sig.GenerateKey(alg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := sig.WritePrivateKeyFile(path, k); err != nil {
+		t.Fatal(err)
+	}
+	if err := sig.WritePublicKeyFile(path+".pub", k.Public()); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func (w *asideWorld) sign(key, namespace string, data []byte) act.Sig {
 	w.t.Helper()
-	sig, err := sshsig.Sign(key, namespace, data)
+	k, err := SigningKey(key)
 	if err != nil {
 		w.t.Fatal(err)
 	}
-	return sig
+	s, err := Sign(k, namespace, data)
+	if err != nil {
+		w.t.Fatal(err)
+	}
+	return s
 }
 
 // grant puts an act on the ledger, signed by key, and returns its path.
@@ -230,7 +245,7 @@ func TestAGateThatDoesNotListTheRecoveryKeyDoesNotHonourIt(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	gate, err := sshsig.ParseSigners([]byte("trusted-agent " + string(pub)))
+	gate, err := signers.ParseSigners([]byte("trusted-agent " + string(pub)))
 	if err != nil {
 		t.Fatal(err)
 	}

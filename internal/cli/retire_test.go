@@ -7,9 +7,7 @@ package cli_test
 // names is a problem.
 
 import (
-	"bytes"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -73,11 +71,11 @@ func TestRotatingAKeyWithARecordSetKeepsEveryApproval(t *testing.T) {
 
 	rt := l.retire()
 	set := l.read(rt.records)
-	mustContain(t, "the record set", set, "# The records key SHA256:", "acts/", "pins/")
+	mustContain(t, "the record set", set, "# The records key sha256:", "acts/", "pins/")
 	if n := strings.Count(set, "\nacts/") + strings.Count(set, "\npins/"); n != 3 {
 		t.Errorf("the record set lists %d records, want the pin and two acts:\n%s", n, set)
 	}
-	mustContain(t, "the rotated list", l.read(rt.signers), `trusted-agent writ-retired="trusted-agent-k1.records" ssh-ed25519 `)
+	mustContain(t, "the rotated list", l.read(rt.signers), `trusted-agent retired="trusted-agent-k1.records" ml-dsa-65 `)
 
 	gate := l.reader("gate")
 	l.expect(cli.ExitOK, gate, "check", deliverable, notesDecision, "--at", commit, "--signers", rt.signers)
@@ -94,7 +92,7 @@ func TestRotatingAKeyWithARecordSetKeepsEveryApproval(t *testing.T) {
 		t.Fatal(err)
 	}
 	theft := release(deliverable, commit, at.Add(time.Second).Format(act.TimeFormat))
-	l.pushAct(l.reader("thief"), theft, l.key, "")
+	l.pushAct(l.reader("thief"), theft, l.key, act.Sig{})
 	l.git(gate, "fetch", "-q")
 	r := l.expect(cli.ExitOK, gate, "check", deliverable, notesDecision, workDecision, "--at", commit, "--signers", rt.signers)
 	mustContain(t, "check after the theft", r.out, "met: all 3 requirements", theft.Path(), "which the signer list retires")
@@ -154,7 +152,7 @@ func TestRetireKeyListsOnlyFromATipThatVerifies(t *testing.T) {
 	if r.out != l.read(rt.records) {
 		t.Errorf("retire-key prints another set than it wrote:\n%s\nwant:\n%s", r.out, l.read(rt.records))
 	}
-	mustContain(t, "retire-key's guidance", r.stderr, "replace the line that lists it with:", `writ-retired="<record set>"`)
+	mustContain(t, "retire-key's guidance", r.stderr, "replace the line that lists it with:", `retired="<record set>"`)
 
 	r = l.expect(cli.ExitError, gate, "retire-key", "--key", l.key+".pub", "--signers", l.signers, "--out", rt.records)
 	mustContain(t, "retire-key onto a set that exists", r.stderr, "exists")
@@ -191,22 +189,26 @@ func TestAWriterWithARetiredKeyRecordsNothing(t *testing.T) {
 	mustContain(t, "init with a retired key", r.stderr, "retires key", "trusted-agent-k1.records")
 }
 
-// writ v0.1.0, which knows no retirement, refuses a signer list that retires a
-// key (exit 2), so no gate left on it counts the retired key in full.
-func TestWritV010RefusesASignerListThatRetiresAKey(t *testing.T) {
+// writ v0.1.0 refuses a 0.2 signer list (exit 2), retired lines or none: its
+// keys are writ's, not OpenSSH's. So no gate left on v0.1.0 reads a moved list
+// as anything but an error.
+func TestWritV010RefusesA02SignerList(t *testing.T) {
 	old := buildV010(t)
 	l := newLab(t)
 	commit := l.git(l.author, "rev-parse", "HEAD")
 	l.approve(deliverable, words)
 	rt := l.retire()
 	gate := l.reader("gate")
-	cmd := exec.Command(old, "-C", gate, "check", deliverable, "--at", commit, "--signers", rt.signers)
-	var stderr bytes.Buffer
-	cmd.Stderr = &stderr
-	err := cmd.Run()
-	ee, ok := err.(*exec.ExitError)
-	if !ok || ee.ExitCode() != cli.ExitError {
-		t.Fatalf("v0.1.0 check with a retired line: %v, want exit 2\n%s", err, stderr.String())
+	for name, list := range map[string]string{"the lab's list": l.signers, "a list that retires a key": rt.signers} {
+		for _, args := range [][]string{
+			{"check", deliverable, "--at", commit, "--signers", list},
+			{"verify", "--signers", list},
+		} {
+			r := runV010(t, old, gate, args...)
+			if r.code != cli.ExitError {
+				t.Errorf("v0.1.0 writ %s with %s: want exit 2, got %s", args[0], name, r)
+			}
+			mustContain(t, "v0.1.0 writ "+args[0]+" with "+name, r.stderr, "signer list")
+		}
 	}
-	mustContain(t, "v0.1.0 check", stderr.String(), `option "writ-retired" is not supported`)
 }

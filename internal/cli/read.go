@@ -19,7 +19,7 @@ func (a *app) status(args []string) error {
 	var asJSON bool
 	fs := newFlags("status", a)
 	o.register(fs, true)
-	o.registerTrust(fs, "an allowed-signers file; acts not signed by a listed key are refused")
+	o.registerTrust(fs, "the signer list; acts not signed by a listed key are refused")
 	o.registerWitness(fs)
 	fs.BoolVar(&asJSON, "json", false, "print a JSON document")
 	pos, err := parse(fs, args)
@@ -86,7 +86,7 @@ type statusView struct {
 }
 
 func (a *app) statusText(v statusView) {
-	trust := "signatures intact, signers not checked (pass --signers)"
+	trust := "signatures not checked (pass --signers)"
 	switch {
 	case v.trust.Rules != nil:
 		trust = "signers and signer rules checked"
@@ -360,7 +360,7 @@ func (a *app) check(args []string) error {
 	var reqs []requirement
 	fs := newFlags("check", a)
 	o.register(fs, true)
-	o.registerTrust(fs, "the allowed-signers file (required)")
+	o.registerTrust(fs, "the signer list (required)")
 	o.registerWitness(fs)
 	fs.Func("by", "a signer whose own grant must be in force on the entry it follows (repeatable)", func(p string) error {
 		if len(reqs) == 0 {
@@ -528,7 +528,7 @@ func (a *app) verify(args []string) error {
 	var update bool
 	fs := newFlags("verify", a)
 	o.register(fs, false)
-	o.registerTrust(fs, "the allowed-signers file (required)")
+	o.registerTrust(fs, "the signer list (required)")
 	o.registerWitness(fs)
 	fs.StringVar(&since, "since", "", "a ledger tip verified before; the ledger must still contain it")
 	fs.StringVar(&sources, "sources", "", "a directory of captures; each act's words, or a tool's report, must be in its source")
@@ -658,7 +658,7 @@ func (a *app) why(args []string) error {
 	var o readerOpts
 	fs := newFlags("why", a)
 	o.register(fs, true)
-	o.registerTrust(fs, "an allowed-signers file")
+	o.registerTrust(fs, "the signer list")
 	pos, err := parse(fs, args)
 	if err != nil {
 		return err

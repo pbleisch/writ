@@ -42,14 +42,14 @@ func TestAFarFutureActIsRefusedByName(t *testing.T) {
 	planter := l.reader("planter")
 
 	skewed := l.ratification(notesDecision, commit, time.Now().UTC().Add(time.Hour).Format(act.TimeFormat), "trusted-agent")
-	l.pushAct(planter, skewed, l.key, "")
+	l.pushAct(planter, skewed, l.key, act.Sig{})
 	l.mustWrit(l.writer, "release", deliverable, "--words", "drop step 1", "--source", "chat:drop")
 	l.approve(deliverable, words)
 
 	for _, at := range []string{time.Now().UTC().Add(72 * time.Hour).Format(act.TimeFormat), endOfFormat} {
 		future := l.ratification(notesDecision, commit, at, "trusted-agent")
 		l.git(planter, "pull", "-q", "--ff-only", "origin", "writ")
-		l.pushAct(planter, future, l.key, "")
+		l.pushAct(planter, future, l.key, act.Sig{})
 
 		gate := l.reader("gate-" + at[:4])
 		l.expect(cli.ExitOK, gate, "verify", "--signers", l.signers)
@@ -80,7 +80,7 @@ func TestAFarFutureActTheRulesLeaveOutIsRefusedByName(t *testing.T) {
 	rogue := l.keygen("rogue")
 
 	planted := l.ratification(workDecision, commit, endOfFormat, "rogue")
-	l.pushAct(l.reader("planter"), planted, rogue, "")
+	l.pushAct(l.reader("planter"), planted, rogue, act.Sig{})
 
 	gate := l.reader("gate")
 	l.expect(cli.ExitOK, gate, l.gate(deliverable, "--at", commit)...)

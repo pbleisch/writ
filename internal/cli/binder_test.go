@@ -202,32 +202,32 @@ exec '`+filepath.Join(filesBin, "writ-binder-files")+`' "$@"
 	}
 }
 
-// A ledger written before binders existed has no pin and version 1 acts. It
-// reads as corpus@1, and its grants keep their standing.
+// A ledger with no pin reads as corpus@1, and its grants keep their
+// standing.
 func TestALedgerWithoutAPinReadsAsCorpus1(t *testing.T) {
 	l := newLab(t)
 	head := l.git(l.author, "rev-parse", "HEAD")
 	hash := strings.TrimSpace(l.mustWrit(l.author, "hash", deliverable).out)
-	old := act.Act{V: act.Legacy, Kind: act.Grant, Entry: deliverable, Hash: hash, Norm: 1, AtCommit: head,
-		At: "2026-12-06T00:35:52Z", By: "Alex", RecordedBy: "trusted-agent", Words: words, Source: "chat:legacy"}
-	rec := act.Record{Act: old, Sig: l.sign(l.key, old.Canonical())}
+	grant := act.Act{V: act.Version, Kind: act.Grant, Verb: act.Approve, Entry: deliverable, Hash: hash, Binder: "corpus@1",
+		AtCommit: head, At: "2026-12-06T00:35:52Z", By: "Alex", RecordedBy: "trusted-agent", Words: words, Source: "chat:unpinned"}
+	rec := act.Record{Act: grant, Sig: l.sign(l.key, grant.Canonical())}
 
-	worker := l.reader("legacy")
-	l.git(worker, "checkout", "-q", "--orphan", "legacy")
+	worker := l.reader("unpinned")
+	l.git(worker, "checkout", "-q", "--orphan", "unpinned")
 	l.git(worker, "rm", "-rqf", ".")
-	l.write(filepath.Join(worker, "README.md"), "a ledger from before pins\n")
-	l.write(filepath.Join(worker, filepath.FromSlash(old.Path())), string(rec.File()))
+	l.write(filepath.Join(worker, "README.md"), "a ledger with no pin\n")
+	l.write(filepath.Join(worker, filepath.FromSlash(grant.Path())), string(rec.File()))
 	l.git(worker, "add", "-A")
-	l.git(worker, "commit", "-q", "-m", "a version 1 ledger")
-	l.git(worker, "push", "-q", "--force", "origin", "legacy:writ")
+	l.git(worker, "commit", "-q", "-m", "a ledger with no pin")
+	l.git(worker, "push", "-q", "--force", "origin", "unpinned:writ")
 
 	reader := l.reader("r")
 	r := l.expect(cli.ExitOK, reader, "status", "--signers", l.signers)
-	if !strings.Contains(r.out, "binder corpus@1") || !strings.Contains(r.out, "granted      "+deliverable) {
-		t.Errorf("a version 1 grant does not read as granted under corpus@1:\n%s", r.out)
+	if !strings.Contains(r.out, "binder corpus@1") || !strings.Contains(r.out, "approved     "+deliverable) {
+		t.Errorf("a grant on a ledger with no pin does not read as granted under corpus@1:\n%s", r.out)
 	}
 	r = l.expect(cli.ExitOK, reader, "check", deliverable, "--at", head, "--signers", l.signers)
-	if !strings.HasPrefix(r.out, "granted: "+deliverable) {
+	if !strings.HasPrefix(r.out, "approved: "+deliverable) {
 		t.Errorf("check: %q", r.out)
 	}
 	r = l.expect(cli.ExitOK, reader, "verify", "--signers", l.signers)

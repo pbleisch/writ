@@ -161,7 +161,7 @@ func TestAWitnessIsSeededOnlyWhenAsked(t *testing.T) {
 		Hash: l.mustWrit(l.writer, "hash", "decision:0001-notes-live-in-a-corpus").out[:71], Binder: "corpus@1",
 		AtCommit: approved, At: "2026-12-06T09:00:00Z", By: "Alex", RecordedBy: "trusted-agent",
 		Words: "ratify 0001", Source: "chat:nothing"}
-	l.pushAct(worker, forged, l.worker, "")
+	l.pushAct(worker, forged, l.worker, act.Sig{})
 	fresh := l.gateState("fresh")
 	l.expect(cli.ExitInvalid, l.ci("forged"), "verify", "--signers", l.signers, "--seed-witness", fresh)
 	if _, err := os.Stat(fresh); err == nil {

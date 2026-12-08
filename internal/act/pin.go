@@ -13,8 +13,10 @@ import (
 	"github.com/pbleisch/writ/internal/ids"
 )
 
-// PinVersion is the pin record format version.
-const PinVersion = 1
+// PinVersion is the pin record format version. Version 2 is signed in writ's
+// own envelope (see [Sig]); version 1, signed with an SSH signature, is not
+// read.
+const PinVersion = 2
 
 // Pin names the binder a ledger's readers must use: which executable answers
 // "what is this entry's binding hash at this commit". It lives on the ledger
@@ -40,7 +42,7 @@ type Pin struct {
 // PinRecord is a pin and its signature: the content of one file.
 type PinRecord struct {
 	Pin Pin
-	Sig string
+	Sig Sig
 }
 
 func (p Pin) fields() []field {
@@ -113,9 +115,9 @@ func ParsePin(path string, data []byte) (PinRecord, error) {
 	if err := exactKeys("the file", top, []string{"pin", "sig"}); err != nil {
 		return PinRecord{}, err
 	}
-	var sig string
-	if err := json.Unmarshal(top["sig"], &sig); err != nil {
-		return PinRecord{}, fmt.Errorf("sig is not a string")
+	sig, err := parseSig(top["sig"])
+	if err != nil {
+		return PinRecord{}, err
 	}
 	var raw map[string]json.RawMessage
 	if err := strictDecode(top["pin"], &raw); err != nil {

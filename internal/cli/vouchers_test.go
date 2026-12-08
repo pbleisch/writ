@@ -146,7 +146,7 @@ func TestAForgedScannerActFails(t *testing.T) {
 
 	t.Run("claiming the scanner, signed by a worker", func(t *testing.T) {
 		worker := l.reader("worker-forges-scanner")
-		l.pushAct(worker, forged, l.worker, "")
+		l.pushAct(worker, forged, l.worker, act.Sig{})
 		gate := l.reader("gate-a")
 		r := l.expect(cli.ExitInvalid, gate, l.gate(deliverable, l.scan, "--at", l.scanned)...)
 		if !strings.HasPrefix(r.out, "no result: the ledger fails verification") || !strings.Contains(r.out, "not on the signer list") {
@@ -160,7 +160,7 @@ func TestAForgedScannerActFails(t *testing.T) {
 		own := forged
 		own.RecordedBy = "worker"
 		worker := l.reader("worker-signs-as-itself")
-		l.pushAct(worker, own, l.worker, "")
+		l.pushAct(worker, own, l.worker, act.Sig{})
 		gate := l.reader("gate-b")
 		r := l.expect(cli.ExitNotGranted, gate, l.gate(deliverable, l.scan, "--at", l.scanned)...)
 		if !strings.Contains(r.out, "not granted: "+l.scan+": no act grants it") || !strings.Contains(r.out, "left out by the signer list or rules") ||
@@ -178,7 +178,7 @@ func TestAForgedScannerActFails(t *testing.T) {
 		mine := forged
 		mine.RecordedBy = "trusted-agent"
 		worker := l.reader("agent-forges-a-scan")
-		l.pushAct(worker, mine, l.key, "")
+		l.pushAct(worker, mine, l.key, act.Sig{})
 		gate := l.reader("gate-c")
 		r := l.expect(cli.ExitNotGranted, gate, l.gate(l.scan, "--at", l.scanned)...)
 		if !strings.Contains(r.out, "the signer rules do not declare trusted-agent a tool") {
@@ -455,7 +455,7 @@ func TestAReleaseIsStampedAfterActsTheWritersRulesLeaveOut(t *testing.T) {
 	ahead := time.Now().UTC().Add(time.Hour).Truncate(time.Second).Format(act.TimeFormat)
 	l.pushAct(l.reader("ci"), act.Act{V: act.Version, Kind: act.Grant, Verb: act.Ratify, Entry: l.scan, Hash: hash,
 		Binder: "corpus@1", AtCommit: l.scanned, At: ahead, RecordedBy: "scanner",
-		Tool: scanTool, Result: scanResult, Report: ledger.Digest([]byte("report")), Source: "ci:scans/x.json"}, l.scanKey, "")
+		Tool: scanTool, Result: scanResult, Report: ledger.Digest([]byte("report")), Source: "ci:scans/x.json"}, l.scanKey, act.Sig{})
 
 	l.mustWrit(l.writer, "release", l.scan, "--words", "withdraw the scan", "--source", "chat:withdraw", "--at", l.scanned)
 	gate := l.reader("gate")

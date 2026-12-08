@@ -12,7 +12,6 @@ import (
 	"github.com/pbleisch/writ/internal/corpusbinder"
 	"github.com/pbleisch/writ/internal/ids"
 	"github.com/pbleisch/writ/internal/ledger"
-	"github.com/pbleisch/writ/internal/sshsig"
 )
 
 // now is the clock acts are stamped with. Tests may replace it.
@@ -24,7 +23,7 @@ func (a *app) init(args []string) error {
 	fs := newFlags("init", a)
 	fs.StringVar(&o.Corpus, "corpus", "", "the corpus repository's URL")
 	fs.StringVar(&o.Dir, "dir", "", "where to make the writer clone (or an existing clone of --corpus)")
-	fs.StringVar(&o.Key, "key", "", "the signing key: a private key, or a public key held by ssh-agent")
+	fs.StringVar(&o.Key, "key", "", "the signing key: a private key file from writ keygen")
 	fs.StringVar(&o.As, "as", "", "the principal acts are recorded by, as signer lists name its key")
 	fs.StringVar(&o.By, "by", "", "the person whose acts these are")
 	fs.StringVar(&o.Tool, "tool", "", "in place of --by, for a tool's writer: the tool's name and version")
@@ -310,27 +309,20 @@ func (a *app) record(verb string, args []string) error {
 	return nil
 }
 
-// sign signs an act with the configured key and checks the result with writ's
-// own verifier before anything is committed: the key must be the configured
-// one, listed when the writer has a signer list, and the act one its signer
-// rules count when it has those.
+// sign signs an act with the configured key, which verifies the signature,
+// and checks the result before anything is committed: the key must be listed
+// when the writer has a signer list, and the act one its signer rules count
+// when it has those.
 func sign(cfg *ledger.Config, a act.Act, trust ledger.Trust) (act.Record, error) {
-	armored, err := sshsig.Sign(cfg.Key, act.Namespace, a.Canonical())
+	k, err := cfg.SigningKey()
 	if err != nil {
 		return act.Record{}, err
 	}
-	rec := act.Record{Act: a, Sig: armored}
-	want, err := sshsig.PublicKeyOf(cfg.Key)
+	s, err := ledger.Sign(k, act.Namespace, a.Canonical())
 	if err != nil {
 		return act.Record{}, err
 	}
-	sig, err := sshsig.Parse(armored)
-	if err != nil {
-		return act.Record{}, err
-	}
-	if sshsig.Fingerprint(sig.PublicKey) != sshsig.Fingerprint(want) {
-		return act.Record{}, fmt.Errorf("ssh-keygen signed with %s, not the configured key %s", sshsig.Fingerprint(sig.PublicKey), sshsig.Fingerprint(want))
-	}
+	rec := act.Record{Act: a, Sig: s}
 	why, err := trust.Act(rec)
 	if err != nil {
 		return act.Record{}, fmt.Errorf("the new act does not verify: %w", err)

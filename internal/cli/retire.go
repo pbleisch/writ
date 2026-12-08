@@ -9,7 +9,7 @@ import (
 	"strings"
 
 	"github.com/pbleisch/writ/internal/ledger"
-	"github.com/pbleisch/writ/internal/sshsig"
+	"github.com/pbleisch/writ/internal/signers"
 )
 
 // retireKey lists, at a ledger tip that verifies, every record a key signed:
@@ -23,7 +23,7 @@ func (a *app) retireKey(args []string) error {
 	o.register(fs, false)
 	o.registerTrust(fs, "the gate's signer list, still listing the key (required)")
 	o.registerWitness(fs)
-	fs.StringVar(&key, "key", "", "the key to retire: its public key file (required)")
+	fs.StringVar(&key, "key", "", "the key to retire: its public key file, or its private key file (required)")
 	fs.StringVar(&since, "since", "", "a ledger tip verified before; the ledger must still contain it")
 	fs.StringVar(&out, "out", "", "write the record set to this file, which must not exist, instead of to stdout")
 	pos, err := parse(fs, args)
@@ -33,11 +33,11 @@ func (a *app) retireKey(args []string) error {
 	if len(pos) > 0 || key == "" || o.signers == "" {
 		return exit(ExitError, "usage: writ retire-key --key <public key> --signers <file> [--rules <file>] [--since <commit>] [--witness <file>] [--out <file>]")
 	}
-	pub, err := sshsig.PublicKeyOf(key)
+	pub, err := ledger.PublicKeyOf(key)
 	if err != nil {
 		return exit(ExitError, "--key: %v", err)
 	}
-	fp := sshsig.Fingerprint(pub)
+	fp := pub.Fingerprint()
 	rd, err := a.reader(o)
 	if err != nil {
 		return err
@@ -72,10 +72,10 @@ func (a *app) retireKey(args []string) error {
 		return err
 	}
 	paths := raw.SignedBy(pub)
-	data := sshsig.FormatRecordSet([]string{
+	data := signers.FormatRecordSet([]string{
 		fmt.Sprintf("The records key %s signed on the ledger %s at %s,", fp, l.Ref.Name, l.Ref.Tip),
 		"listed by writ retire-key from that tip, which verified. A signer list line",
-		"that retires the key with writ-retired=\"<this file>\" counts its records only here.",
+		"that retires the key with retired=\"<this file>\" counts its records only here.",
 	}, paths)
 
 	file := "<record set>"

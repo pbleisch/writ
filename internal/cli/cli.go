@@ -15,7 +15,7 @@ import (
 	"github.com/pbleisch/writ/internal/ids"
 	"github.com/pbleisch/writ/internal/ledger"
 	"github.com/pbleisch/writ/internal/rules"
-	"github.com/pbleisch/writ/internal/sshsig"
+	"github.com/pbleisch/writ/internal/signers"
 )
 
 // Exit codes. A missing ledger is never 0.
@@ -80,7 +80,7 @@ Key retirement (whoever keeps the gate's signer list):
             [--since <commit>] [--witness <file>] [--out <file>]
             lists every record the key signed, at a ledger tip that
             verifies: the record set a signer-list line names with
-            writ-retired="<file>", so the key counts only for those
+            retired="<file>", so the key counts only for those
 
 Keys (the person's or the operator's, never an agent's):
   keygen    --alg <algorithm> --out <file>
@@ -101,7 +101,7 @@ Reader flags: --branch writ, --remote origin, --ledger <rev> (read this
 revision as the ledger), --root <dir> (corpus@1 only: the corpus root, found
 from <dir>/_schema otherwise). --rules <file>: the gate's signer rules, whose
 acts count on which kinds; an act outside them is left out, and verify
-reports it. A signer-list line with writ-retired="<file>" retires its key: it
+reports it. A signer-list line with retired="<file>" retires its key: it
 counts only for the records that file, kept beside the list, names; any other
 is left out, and a named record missing from the ledger fails verification.
 --witness <file>: the gate's file witness, one "<blob> <path>" line
@@ -406,7 +406,7 @@ func (rd *reader) trust() (ledger.Trust, error) {
 	var t ledger.Trust
 	var err error
 	if rd.opts.signers != "" {
-		if t.Signers, err = sshsig.LoadSigners(rd.opts.signers); err != nil {
+		if t.Signers, err = signers.LoadSigners(rd.opts.signers); err != nil {
 			return t, exit(ExitError, "signer list: %v", err)
 		}
 	}

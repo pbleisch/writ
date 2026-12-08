@@ -102,7 +102,7 @@ READING
   --rules: the gate's signer rules, whose acts count on which kinds. Under
   them an act outside the gate's trust is left out and listed, and changes
   nothing; verify reports it as a problem. A key the signer list retires
-  (writ-retired="<file>") counts only for the records that file names; any
+  (retired="<file>") counts only for the records that file names; any
   other record it signs is left out the same way.
   Reader flags: --root <dir>, --branch writ, --remote origin, --ledger <rev>.
   A reader needs the ledger branch fetched:

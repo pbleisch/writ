@@ -5,10 +5,12 @@ package cli_test
 // with the recovery key brings check back to exit 0 with every approval kept;
 // the owner's key cannot sign a recovery record; a set-aside naming other
 // bytes than the file holds is a problem; and writ v0.1.0 gives exit 4, never
-// 0, on a ledger holding a set-aside.
+// 0, on a 0.2 ledger.
 
 import (
 	"bytes"
+	"encoding/base64"
+	"encoding/binary"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -19,6 +21,7 @@ import (
 
 	"github.com/pbleisch/writ/internal/act"
 	"github.com/pbleisch/writ/internal/cli"
+	"github.com/pbleisch/writ/internal/sig"
 )
 
 const (
@@ -31,7 +34,7 @@ const (
 // writer and the gate share, for the recovery namespace by name.
 func (l *lab) withRecoveryKey() string {
 	l.t.Helper()
-	k := l.keygen("recovery")
+	k := l.keygenAlg("recovery", sig.SLHDSASHA2128s)
 	data, err := os.ReadFile(l.signers)
 	if err != nil {
 		l.t.Fatal(err)
@@ -52,7 +55,7 @@ func (l *lab) recover(want int, target, key string) result {
 func (l *lab) forgeAct(commit string) act.Act {
 	l.t.Helper()
 	forged := l.ratification(workDecision, commit, "2026-12-06T09:00:00Z", "trusted-agent")
-	l.pushAct(l.reader("worker-forges"), forged, l.worker, "")
+	l.pushAct(l.reader("worker-forges"), forged, l.worker, act.Sig{})
 	return forged
 }
 
@@ -72,13 +75,7 @@ func (l *lab) pushFile(name, path string, data []byte) {
 // pushes it as pushFile does.
 func (l *lab) pushAside(name string, a act.Aside, key string) act.AsideRecord {
 	l.t.Helper()
-	cmd := exec.Command("ssh-keygen", "-Y", "sign", "-q", "-f", key, "-n", a.Namespace())
-	cmd.Stdin = bytes.NewReader(a.Canonical())
-	sig, err := cmd.Output()
-	if err != nil {
-		l.t.Fatal(err)
-	}
-	rec := act.AsideRecord{Aside: a, Sig: string(sig)}
+	rec := act.AsideRecord{Aside: a, Sig: l.signUnder(key, a.Namespace(), a.Canonical())}
 	l.pushFile(name, a.Path(), rec.File())
 	return rec
 }
@@ -369,7 +366,7 @@ func TestASetAsideFarFutureActNoLongerDatesTheLedger(t *testing.T) {
 	commit := l.git(l.author, "rev-parse", "HEAD")
 	l.approve(deliverable, words)
 	future := l.ratification(notesDecision, commit, endOfFormat, "trusted-agent")
-	l.pushAct(l.reader("planter"), future, l.key, "")
+	l.pushAct(l.reader("planter"), future, l.key, act.Sig{})
 	l.expect(cli.ExitRefused, l.writer, "ratify", workDecision, "--words", "ratify 0003", "--source", "chat:w")
 
 	r := l.recover(cli.ExitOK, future.Path(), rescue)
@@ -399,10 +396,12 @@ func (l *lab) pathOf(id string) string {
 	return ""
 }
 
-// writ v0.1.0, which knows no set-aside, gives no result on a ledger holding
-// one, never a pass: a gate must be upgraded before the first set-aside is
-// written.
-func TestWritV010GivesNoResultOnALedgerWithASetAside(t *testing.T) {
+// writ v0.1.0 gives no result on a 0.2 ledger, never a wrong one: every
+// record on it, act, pin and set-aside, is signed in writ's envelope, which
+// v0.1.0 does not read (exit 4). It is given a signer list it can read, an
+// OpenSSH line for the principal, so the ledger is what it refuses. A gate
+// left on v0.1.0 after its ledger moves to 0.2 stops rather than counting.
+func TestWritV010GivesNoResultOnA02Ledger(t *testing.T) {
 	old := buildV010(t)
 	l := newLab(t)
 	rescue := l.withRecoveryKey()
@@ -410,48 +409,67 @@ func TestWritV010GivesNoResultOnALedgerWithASetAside(t *testing.T) {
 	l.approve(deliverable, words)
 	l.mustWrit(l.writer, "ratify", notesDecision, "--words", "ratified", "--source", "chat:notes")
 
-	gate := l.reader("gate")
-	run := func(args ...string) result {
+	// v0.1.0's own signer-list format: an OpenSSH key line. The key is
+	// well-formed and signs nothing here; v0.1.0 stops at the records.
+	oldList := filepath.Join(l.root, "v0.1-signers")
+	l.write(oldList, "trusted-agent "+openSSHEd25519Line()+"\n")
+	readers := [][]string{
+		{"check", notesDecision, "--at", commit, "--signers", oldList},
+		{"status", "--signers", oldList},
+		{"status"},
+		{"verify", "--signers", oldList},
+	}
+	noResult := func(gate, why string) {
 		t.Helper()
-		cmd := exec.Command(old, append([]string{"-C", gate}, args...)...)
-		var out, errb bytes.Buffer
-		cmd.Stdout, cmd.Stderr = &out, &errb
-		err := cmd.Run()
-		code := 0
-		if ee, ok := err.(*exec.ExitError); ok {
-			code = ee.ExitCode()
-		} else if err != nil {
-			t.Fatal(err)
+		for _, args := range readers {
+			r := runV010(t, old, gate, args...)
+			if r.code != cli.ExitInvalid {
+				t.Errorf("v0.1.0 writ %s: want exit 4, got %s", strings.Join(args, " "), r)
+			}
+			mustContain(t, "v0.1.0 writ "+strings.Join(args, " "), r.out+r.stderr, why)
 		}
-		return result{code: code, out: out.String(), stderr: errb.String()}
 	}
-	if r := run("check", deliverable, "--at", commit, "--signers", l.signers); r.code != cli.ExitOK {
-		t.Fatalf("v0.1.0 does not pass a healthy ledger: %s", r)
-	}
+	// Acts and a pin: each is refused for its envelope.
+	gate := l.reader("gate")
+	l.expect(cli.ExitOK, gate, "check", notesDecision, "--at", commit, "--signers", l.signers)
+	noResult(gate, "sig is not a string")
 
-	// The owner's own set-aside on a healthy ledger, then a recovery after a
-	// forged act: this writ passes the gate both times, v0.1.0 never.
+	// Set-asides too, which v0.1.0 knew nothing of.
 	grant := strings.Fields(l.git(l.writer, "log", "-1", "--format=%b", "refs/heads/writ~1"))[1] // act <id>
 	l.mustWrit(l.writer, "set-aside", grant, "--words", "not yet", "--source", "chat:not-yet")
-	l.git(gate, "fetch", "-q")
-	l.expect(cli.ExitOK, gate, "check", notesDecision, "--at", commit, "--signers", l.signers)
 	forged := l.forgeAct(commit)
 	l.recover(cli.ExitOK, forged.Path(), rescue)
 	l.git(gate, "fetch", "-q")
 	l.expect(cli.ExitOK, gate, "check", notesDecision, "--at", commit, "--signers", l.signers)
 	l.expect(cli.ExitOK, gate, "verify", "--signers", l.signers)
+	noResult(gate, "is not part of a writ ledger")
+}
 
-	for _, args := range [][]string{
-		{"check", notesDecision, "--at", commit, "--signers", l.signers},
-		{"status", "--signers", l.signers},
-		{"verify", "--signers", l.signers},
-	} {
-		r := run(args...)
-		if r.code != cli.ExitInvalid {
-			t.Errorf("v0.1.0 writ %s: want exit 4, got %s", args[0], r)
-		}
-		mustContain(t, "v0.1.0 writ "+args[0], r.out+r.stderr, "is not part of a writ ledger")
+// runV010 runs the writ binary old in dir.
+func runV010(t *testing.T, old, dir string, args ...string) result {
+	t.Helper()
+	cmd := exec.Command(old, append([]string{"-C", dir}, args...)...)
+	var out, errb bytes.Buffer
+	cmd.Stdout, cmd.Stderr = &out, &errb
+	err := cmd.Run()
+	code := 0
+	if ee, ok := err.(*exec.ExitError); ok {
+		code = ee.ExitCode()
+	} else if err != nil {
+		t.Fatal(err)
 	}
+	return result{code: code, out: out.String(), stderr: errb.String()}
+}
+
+// openSSHEd25519Line is an OpenSSH public key line, "ssh-ed25519 <base64>",
+// as writ 0.1's signer lists hold one. Its key is fixed and nobody's.
+func openSSHEd25519Line() string {
+	var blob []byte
+	for _, field := range [][]byte{[]byte("ssh-ed25519"), bytes.Repeat([]byte{0x2a}, 32)} {
+		blob = binary.BigEndian.AppendUint32(blob, uint32(len(field)))
+		blob = append(blob, field...)
+	}
+	return "ssh-ed25519 " + base64.StdEncoding.EncodeToString(blob)
 }
 
 // buildV010 builds writ v0.1.0 from this repository's history, or skips when

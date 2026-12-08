@@ -10,12 +10,12 @@ import (
 	"github.com/pbleisch/writ/internal/act"
 	"github.com/pbleisch/writ/internal/gitx"
 	"github.com/pbleisch/writ/internal/rules"
-	"github.com/pbleisch/writ/internal/sshsig"
+	"github.com/pbleisch/writ/internal/signers"
 )
 
 // retiring is the world's signer list with key retired: its line marked, and
 // its record set holding paths.
-func (w *asideWorld) retiring(key string, paths ...string) *sshsig.Signers {
+func (w *asideWorld) retiring(key string, paths ...string) *signers.Signers {
 	w.t.Helper()
 	k, err := os.ReadFile(key + ".pub")
 	if err != nil {
@@ -36,15 +36,15 @@ func (w *asideWorld) retiring(key string, paths ...string) *sshsig.Signers {
 			name, rest, _ := strings.Cut(l, " ")
 			if strings.HasPrefix(rest, "namespaces=") {
 				opts, key, _ := strings.Cut(rest, " ")
-				l = name + " " + opts + `,writ-retired="k.records" ` + key
+				l = name + " " + opts + `,retired="k.records" ` + key
 			} else {
-				l = name + ` writ-retired="k.records" ` + rest
+				l = name + ` retired="k.records" ` + rest
 			}
 		}
 		lines = append(lines, l)
 	}
-	s, err := sshsig.ParseSignersIn([]byte(strings.Join(lines, "\n")+"\n"),
-		fstest.MapFS{"k.records": {Data: sshsig.FormatRecordSet([]string{"test"}, paths)}})
+	s, err := signers.ParseSignersIn([]byte(strings.Join(lines, "\n")+"\n"),
+		fstest.MapFS{"k.records": {Data: signers.FormatRecordSet([]string{"test"}, paths)}})
 	if err != nil {
 		w.t.Fatal(err)
 	}
@@ -163,7 +163,7 @@ func TestSignedByListsEveryRecordOfAKey(t *testing.T) {
 	w.act("deliverable:b", act.Approve, "scanner", w.scanner)
 	own := w.aside(act.Own, grant, "trusted-agent", w.owner, "")
 	w.aside(act.Recovery, grant, "ledger-recovery", w.rescue, "")
-	pub, err := sshsig.PublicKeyOf(w.owner)
+	pub, err := PublicKeyOf(w.owner)
 	if err != nil {
 		t.Fatal(err)
 	}
