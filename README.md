@@ -459,6 +459,120 @@ Listing the owner's own key with both namespaces,
 owner's writer clear problem files itself. That is a deployment setting and a
 weaker one: the default is a separate recovery key.
 
+## Restoring a ledger
+
+When a gate gives no result (exit 4, or no ledger where there was one), find
+which case it is from the owner's writer clone, in this order:
+
+1. `writ -C <writer clone> sync`:
+   - "the forge no longer has the ledger branch", then "pushed the ledger": the
+     forge lost the branch, and `sync` re-published it. Nothing more to do.
+   - "the forge's ledger moved backwards" or "lacked acts", then "pushed the
+     ledger" or "committed their union": the forge was rewound or rewritten
+     without some files, and `sync` put them back. Nothing more to do.
+   - exit 5, naming a path that "differs between this clone and the forge" or
+     holds "different bytes": a path holds other bytes than it did. Restore
+     the known-good tip, below.
+   - in step: go on.
+2. `writ -C <writer clone> verify --signers <signer list>`:
+   - a commit that "changes" or "removes" a file: the same, and this clone
+     took the change from the forge. Restore the known-good tip.
+   - a problem naming a file, such as a key not on the signer list, a
+     signature that does not match, or a file not in canonical form: a bad
+     file on the tip. Set it aside with the recovery key (see "Setting aside").
+   - exit 0: the ledger is whole. A gate that still fails is failing on its
+     own state: a witness that is missing or damaged (exit 2), or one that
+     lists a file this tip lacks or changed. Seed it again, below, after
+     finding out why.
+
+If no writer clone survives and the forge has no branch, rebuild it from its
+files, below. After every case, run the gate again and update its witness from
+the job that keeps it (see "In CI").
+
+### Restore the known-good tip
+
+For a ledger whose paths hold conflicting bytes. A force push needs the forge's
+branch protection lifted, so this is the forge administrator's job, with the
+owner's writer clone.
+
+1. Stop every writer: run no `writ` in any writer clone until step 5 is done.
+   A writer that syncs while the forge holds a change committed on top of its
+   tip takes the change as the forge moving forward and adopts it, and after
+   step 4 a clone that adopted it would push it back.
+2. Find the known-good tip T: the newest tip in a writer clone's reflog that
+   verifies. It must hold every file each gate's witness lists.
+
+   ```sh
+   git -C <writer clone> reflog --format=%H refs/heads/writ
+   writ -C <writer clone> verify --signers <signer list> --ledger <commit>   # exit 0: a candidate
+   writ -C <writer clone> verify --signers <signer list> --ledger <T> --witness <a gate's witness>
+   ```
+
+3. Keep the damaged branch as evidence:
+
+   ```sh
+   git -C <writer clone> fetch origin
+   git -C <writer clone> bundle create ledger-damaged.bundle refs/remotes/origin/writ
+   ```
+
+4. Lift the branch protection, push T back, and put the protection back:
+
+   ```sh
+   git -C <writer clone> push --force-with-lease=writ:<damaged tip> origin <T>:refs/heads/writ
+   ```
+
+   `<damaged tip>` is `git -C <writer clone> rev-parse refs/remotes/origin/writ`,
+   so the push fails rather than overwrite anything pushed since.
+5. In every writer clone, reset the branch if it holds a file T changes or
+   lacks, then sync. `sync` must say the ledger is in step:
+
+   ```sh
+   git -C <clone> fetch origin
+   git -C <clone> diff --name-only --diff-filter=MD origin/writ writ   # prints anything: reset
+   git -C <clone> update-ref refs/heads/writ origin/writ
+   writ -C <clone> sync
+   ```
+
+   An act a clone recorded on top of the damaged tip is lost by the reset; it
+   is in the evidence bundle, and the person records it again.
+6. Set aside, with the recovery key, anything bad that T itself holds.
+
+### Rebuild from the files
+
+If no writer clone survives but a copy of the ledger's files does, even a gate's
+depth 1 fetch, commit that tree as a new history and push it, with the
+branch protection lifted as above. Signatures are on
+the records, so it verifies, and each gate's witness accepts it when it holds
+every file the witness lists:
+
+```sh
+# writ is the copy's ledger branch; commit-tree prints the new commit
+git -C <copy> commit-tree 'writ^{tree}' -m "restore the writ ledger from <where the copy came from>"
+git -C <copy> push <forge> <the commit it printed>:refs/heads/writ
+writ init --corpus <forge> --dir <new writer clone> ...   # adopts the restored ledger
+```
+
+A gate that keeps a commit for `verify --since` needs it reset to the new tip,
+as a reviewed change to the gate.
+
+### Seed a gate's witness again
+
+From a tip the gate has confirmed is a writer clone's. Keep the old witness,
+and if it is readable check the tip against it first: exit 0 means the tip
+holds everything the gate accepted, and exit 4 lists each witnessed file the
+tip lacks or changed, each of which the incident must explain, or the tip is
+not the good one.
+
+```sh
+writ -C <writer clone> sync                       # in step
+git -C <writer clone> rev-parse refs/heads/writ   # the gate's git rev-parse writ must print the same
+mv <witness> <witness>.old
+writ verify --signers <signer list> --witness <witness>.old
+writ verify --signers <signer list> --seed-witness <witness>
+```
+
+Seeding from a tip that lost files accepts that loss for good.
+
 ## Exit codes
 
 | Code | Meaning |

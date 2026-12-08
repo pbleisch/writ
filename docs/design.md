@@ -592,8 +592,8 @@ needs the forge's protection lifted, erases the event, and is undone by the
 next `writ sync` of a writer clone that fetched the bad tip; deleting the
 branch loses every approval. A set-aside repairs the ledger by appending a
 signed record instead. This is mechanisms M1 and M2 of the ledger recovery
-design; key retirement and the restore procedure for a branch whose paths
-hold conflicting bytes are later steps.
+design; key retirement is a later step, and a branch whose paths hold
+conflicting bytes is restored by the procedure below.
 
 ### The record
 
@@ -733,6 +733,72 @@ gate would be stopped by an owner's set-aside. A signer list with a recovery
 line is read unchanged by writ 0.1.0 and by ssh-keygen. `status --json` keeps
 its schema name and gains the `set_aside` list and `ledger.asides`.
 
+## The restore procedure
+
+The owner of a ledger the forge lost, rewound or damaged follows one procedure,
+written out with its commands in the README, "Restoring a ledger". It uses
+only what writ already has, and adds no record: a set-aside handles a bad file
+by appending, the writers handle a lost or rewound branch, and only a branch
+whose paths hold other bytes needs history rewritten. This is mechanism M5 of
+the ledger recovery design.
+
+**Which case.** The owner's writer clone tells the cases apart, because it
+holds the last ledger it published and compares the forge's against it.
+`writ sync` says when the forge lost the branch or moved backwards, and
+repairs both. It refuses, by path, a file the forge holds with other bytes.
+When it is in step, `writ verify` in the same clone separates a bad file on
+the tip, a problem named by path, from a history that changes or removes a
+file. When the writer is whole and a gate still fails, the gate's own state
+is at fault, and its witness is seeded again. The gate's own output agrees:
+no ledger, a witnessed file the tip lacks, a problem naming a file, or a
+witnessed file that changed.
+
+**A lost or rewound branch** is repaired by any writer clone's next sync:
+re-published when the forge lost the branch, pushed again or united when the
+forge lost commits. Acts never share a path, so the union loses nothing. A
+gate with a file witness refuses the rewound tip until then, so it never
+accepts a dropped release in between.
+
+**A bad file** on a tip that is otherwise whole is set aside with the recovery
+key (see "Setting aside"). The file stays, the history only adds, and every
+gate answers again from the acts it counted before.
+
+**Conflicting bytes at a path** are the one case appending cannot reach: a
+writer's sync refuses the forge's file, every write stops, and a witnessed
+gate refuses the tip. The forge's administrator lifts the branch protection
+and force-pushes the known-good tip T back, then restores the protection:
+
+1. Every writer stops, so none adopts the damage or pushes it back.
+2. T is the newest tip in a writer clone's reflog that verifies and holds
+   every file each gate witnessed.
+3. The damaged branch is kept as evidence, as a git bundle outside the forge.
+4. T is pushed with a lease on the damaged tip, so nothing pushed since is
+   overwritten.
+5. Each writer clone whose branch changes or lacks a file of T is reset to T,
+   and every writer syncs until it is in step.
+6. Anything bad that T itself holds is set aside with the recovery key.
+
+A writer takes a forge tip that descends from its own as the forge moving
+forward, without reading what the new commits do. So a file changed in a
+commit on top of the tip, rather than on a rewritten history, is adopted by
+the next sync of every writer clone, which then refuses to record because the
+ledger fails verification. T is then in the clone's reflog, which is why the
+procedure looks there and resets the clones that hold the changed file before
+any of them syncs again; one that synced first would push the change back as
+a fast-forward.
+
+**Total loss**, the forge's branch and every writer clone gone, is rebuilt from
+any copy of the files, a gate's depth 1 fetch included: one new orphan commit
+of that tree, pushed. Signatures are on the records, so it verifies, a file
+witness accepts it when it holds every file it lists, and a new writer clone
+adopts it. A gate that keeps a commit for `verify --since` needs it reset, as
+a reviewed change to the gate.
+
+**A gate's witness** is seeded again only from a tip the gate has confirmed is
+a writer clone's, after checking that tip against the old witness when that
+can still be read: a reseed from a tip that lost files accepts the loss for
+good, and is the one step here that can.
+
 ## Checks
 
 The end-to-end tests in `internal/cli` (`checks_test.go`) hold writ to these,
@@ -770,10 +836,18 @@ by number:
 - A set-aside never silences the file witness: a witnessed file that changed
   fails the gate even once it is set aside.
 
+`restore_test.go` walks through the restore procedure with the commands the
+README documents, one test per case: a branch the forge lost and one it
+rewound, each repaired by the writer's sync; a bad file set aside with the
+recovery key; conflicting bytes at a path, on a rewritten history and
+committed on top of the tip (where a writer adopted them), each restored by
+force-pushing the known-good tip from the writer's reflog; a branch rebuilt
+from a depth 1 copy of its files; and a gate's witness seeded again from a
+writer clone's tip, after its old witness refuses a stale one.
+
 ## Not in this version
 
 Migrating a kept ledger, the forge's branch protection, key management (key
-retirement included), the restore procedure for a branch whose paths hold
-conflicting bytes, and the tooling that keeps captures of the person's words
+retirement included), and the tooling that keeps captures of the person's words
 for `--sources`. Checks
 2 and 4's capture half need those and are set up where writ is deployed.
