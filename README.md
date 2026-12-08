@@ -204,9 +204,10 @@ a day past its clock, and names the act that dates the ledger that far ahead.
 ## Readers
 
 ```sh
-writ status [--at <commit>] [--signers <file> [--rules <file>]] [--json]
-writ check <entry> [--by <principal>]... [<entry> ...] --at <commit> --signers <file> [--rules <file>]
+writ status [--at <commit>] [--signers <file> [--rules <file>]] [--json] [--witness <file>]
+writ check <entry> [--by <principal>]... [<entry> ...] --at <commit> --signers <file> [--rules <file>] [--witness <file>]
 writ verify --signers <file> [--rules <file>] [--since <commit>] [--sources <dir>]
+            [--witness <file> [--update-witness] | --seed-witness <file>]
 writ why <entry> [--at <commit>] [--signers <file> [--rules <file>]]
 writ hash <entry> [--at <commit>]
 ```
@@ -224,6 +225,11 @@ writ hash <entry> [--at <commit>]
   `--since`, the ledger still contains a tip verified before (a rewind witness);
   with `--sources`, each act's words appear in the capture its source names,
   and each tool's report hashes to the digest its act recorded.
+- `--witness <file>` on `status`, `check` and `verify`: the gate's file
+  witness, which lists every file of the last ledger tip the gate accepted. A
+  tip that lacks one of them, or holds other bytes at one, fails verification.
+  `verify --update-witness` rewrites it from a tip that verified, and
+  `verify --seed-witness <file>` starts one (see "In CI").
 - `why`: every act on one entry, oldest first, with words and source, or for a
   tool's act, the tool, its result, its report and source.
 - `hash`: the entry's binding hash, from the pinned binder.
@@ -262,14 +268,47 @@ With several vouchers, pass `--rules <signer rules>` to both, with the rules
 that cover every signer of the ledger. Forget the fetch and every reader exits
 3, never 0.
 
-This setup does not notice a rewind. Anyone who can force the ledger branch
-back, or rewrite it, can drop acts, and a dropped release puts the grant it
-ended back in force: `check`, `status` and `verify` without `--since` read
-only the tip, and pass. Today the only way to detect it is
+This setup does not notice a rewind on its own. Anyone who can force the
+ledger branch back, or rewrite it, can drop acts, and a dropped release puts
+the grant it ended back in force: `check`, `status` and `verify` without
+`--since` or `--witness` read only the tip, and pass. Two things detect it.
 `writ verify --since <the last tip this gate verified>`, run from a clone with
 the ledger's full history (at depth 1 it exits 4 because the old tip is not in
-the clone, so it cannot tell a rewind from a new ledger). The gate keeps that
-tip between runs.
+the clone, so it cannot tell a rewind from a new ledger); the gate keeps that
+tip between runs. Or, from a depth 1 fetch, a file witness the gate keeps:
+
+```sh
+# Once, from a tip the gate trusts: a writer clone's, or one it verified.
+writ verify --signers <signer list> --seed-witness <witness>
+
+# Every gate run, pull requests included: reads the witness, never writes it.
+writ verify --signers <signer list> --witness <witness>
+writ check <entry> --at "$SHA" --signers <signer list> --witness <witness>
+
+# After a merge, in a job on the protected branch only.
+writ verify --signers <signer list> --witness <witness> --update-witness
+```
+
+The witness is one `<blob> <path>` line for each file of the last tip the gate
+accepted, sorted by path. A tip that lacks a listed path, or holds another blob
+at one, fails verification (exit 4); files the tip adds pass. It needs only the
+tip's tree, so it works from a depth 1 fetch. A witness that is missing,
+unreadable or malformed is an error (exit 2), never a fresh start: only
+`--seed-witness` starts one, it refuses a file that exists, and like
+`--update-witness` it writes only when the ledger verifies.
+
+Where the witness is kept decides what it is worth:
+
+- Store it where only the gate writes it: a state repository or store that the
+  gate's own credential alone can write. Not the corpus, not the ledger branch,
+  and not a cache or artifact a pull request's run can write.
+- Update it only from a job a pull request cannot change, such as a run on the
+  protected branch after a merge, never from a pull-request-triggered workflow.
+  A pull request can edit the workflows it runs, so a job it triggers could
+  write any witness.
+- Seed it again only deliberately, from a writer clone's tip or a tip that
+  holds every file of the old witness. Removing the witness and seeding it from
+  a rewound tip accepts the rewind.
 
 ## Binders
 
@@ -359,9 +398,9 @@ tool's act. Once a tool records, re-run `writ init` for the owner's writer with
 |---|---|
 | 0 | ok |
 | 1 | `status`: something granted was edited since its grant |
-| 2 | error: bad usage, or writ could not read what it needed, including a pinned binder that is missing, misnamed or breaks its contract |
+| 2 | error: bad usage, or writ could not read what it needed, including a pinned binder that is missing, misnamed or breaks its contract, and a `--witness` file that is missing, unreadable or malformed |
 | 3 | no ledger in this repository (never reported as an empty one) |
-| 4 | the ledger fails verification: a malformed act or pin, a bad or unlisted signature, a history that edits or removes an act, a rewind, words missing from their source or a report that does not match; a tool's act read without `--rules`; under `--rules`, every pin left out, and for `verify`, any act the rules leave out; or `binder test` found a check the binder fails |
+| 4 | the ledger fails verification: a malformed act or pin, a bad or unlisted signature, a history that edits or removes an act, a rewind, a file the `--witness` lists that the tip lacks or holds other bytes at, words missing from their source or a report that does not match; a tool's act read without `--rules`; under `--rules`, every pin left out, and for `verify`, any act the rules leave out; or `binder test` found a check the binder fails |
 | 5 | a write refused: outside the writer clone, an entry the binder cannot bind, nothing in force to release, an act not published, an act the writer's own signer rules would leave out, an act or pin that would be stamped more than a day past the writer's clock, a binder init cannot open, a ledger on which init counts no pin (its signer list fails every pin, or its rules leave them all out), a tool's writer with no ledger to adopt |
 | 10 | `check`: no grant in force for an entry as it is |
 

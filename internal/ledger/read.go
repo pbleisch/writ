@@ -123,6 +123,8 @@ type Ledger struct {
 	// outside its rules. They change no standing and fail nothing, except
 	// verify, which leaves nothing out.
 	LeftOut []LeftOut
+	// Files are every file at the tip, as a file witness sees them.
+	Files []gitx.TreeFile
 }
 
 // LeftOut is an act or a pin the signer rules do not count, and why.
@@ -170,7 +172,7 @@ func Read(r gitx.Repo, ref Ref) (*Ledger, error) {
 	if err != nil {
 		return nil, err
 	}
-	l := &Ledger{Ref: ref}
+	l := &Ledger{Ref: ref, Files: files}
 	var blobIDs []string
 	var acts, pins []gitx.TreeFile
 	for _, f := range files {

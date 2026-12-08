@@ -20,6 +20,7 @@ func (a *app) status(args []string) error {
 	fs := newFlags("status", a)
 	o.register(fs, true)
 	o.registerTrust(fs, "an allowed-signers file; acts not signed by a listed key are refused")
+	o.registerWitness(fs)
 	fs.BoolVar(&asJSON, "json", false, "print a JSON document")
 	pos, err := parse(fs, args)
 	if err != nil {
@@ -297,6 +298,7 @@ func (a *app) check(args []string) error {
 	fs := newFlags("check", a)
 	o.register(fs, true)
 	o.registerTrust(fs, "the allowed-signers file (required)")
+	o.registerWitness(fs)
 	fs.Func("by", "a signer whose own grant must be in force on the entry it follows (repeatable)", func(p string) error {
 		if len(reqs) == 0 {
 			return errors.New("--by follows the entry it names a signer for")
@@ -318,7 +320,7 @@ func (a *app) check(args []string) error {
 		args = fs.Args()[1:]
 	}
 	if len(reqs) == 0 || o.at == "" || o.signers == "" {
-		return exit(ExitError, "usage: writ check <entry> [--by <principal>]... [<entry> ...] --at <commit> --signers <file> [--rules <file>]")
+		return exit(ExitError, "usage: writ check <entry> [--by <principal>]... [<entry> ...] --at <commit> --signers <file> [--rules <file>] [--witness <file>]")
 	}
 	rd, err := a.reader(o)
 	if err != nil {
@@ -456,18 +458,28 @@ func requireLine(s ledger.Standing, by, commit string) (bool, string) {
 
 func (a *app) verify(args []string) error {
 	var o readerOpts
-	var since, sources string
+	var since, sources, seed string
+	var update bool
 	fs := newFlags("verify", a)
 	o.register(fs, false)
 	o.registerTrust(fs, "the allowed-signers file (required)")
+	o.registerWitness(fs)
 	fs.StringVar(&since, "since", "", "a ledger tip verified before; the ledger must still contain it")
 	fs.StringVar(&sources, "sources", "", "a directory of captures; each act's words, or a tool's report, must be in its source")
+	fs.BoolVar(&update, "update-witness", false, "when the ledger verifies, rewrite the --witness file from its tip")
+	fs.StringVar(&seed, "seed-witness", "", "when the ledger verifies, start a file witness from its tip in this file, which must not exist")
 	pos, err := parse(fs, args)
 	if err != nil {
 		return err
 	}
 	if len(pos) > 0 || o.signers == "" {
-		return exit(ExitError, "usage: writ verify --signers <file> [--rules <file>] [--since <commit>] [--sources <dir>]")
+		return exit(ExitError, "usage: writ verify --signers <file> [--rules <file>] [--since <commit>] [--sources <dir>] [--witness <file> [--update-witness] | --seed-witness <file>]")
+	}
+	if update && o.witness == "" {
+		return exit(ExitError, "--update-witness rewrites the file --witness names, and there is none; start a witness with --seed-witness")
+	}
+	if seed != "" && o.witness != "" {
+		return exit(ExitError, "--seed-witness starts a witness, and --witness checks one; pass one of them")
 	}
 	rd, err := a.reader(o)
 	if err != nil {
@@ -505,9 +517,25 @@ func (a *app) verify(args []string) error {
 		a.printf("the ledger %s at %s fails verification: %d problem%s\n", l.Ref.Name, short(l.Ref.Tip), len(problems), plural(len(problems), "", "s"))
 		return quiet(ExitInvalid)
 	}
+	witnessed := ""
+	switch tip := ledger.WitnessOf(l.Files); {
+	case seed != "":
+		if err := ledger.SeedFileWitness(seed, tip); err != nil {
+			return exit(ExitError, "file witness not seeded: %v", err)
+		}
+		witnessed = fmt.Sprintf("seeded the file witness %s with the %d files at %s", seed, len(tip), short(l.Ref.Tip))
+	case update:
+		if err := ledger.UpdateFileWitness(o.witness, tip); err != nil {
+			return exit(ExitError, "file witness not updated: %v", err)
+		}
+		witnessed = fmt.Sprintf("updated the file witness %s to the %d files at %s", o.witness, len(tip), short(l.Ref.Tip))
+	}
 	also := []string{"binder " + l.Binder().String() + pinNote(l)}
 	if since != "" {
 		also = append(also, "contains "+short(since))
+	}
+	if o.witness != "" {
+		also = append(also, "holds every file the witness lists")
 	}
 	if sources != "" {
 		what := "every act's words are in its source"
@@ -522,6 +550,9 @@ func (a *app) verify(args []string) error {
 	}
 	a.printf("verified %d act%s on %s at %s: %s, history only adds; %s\n",
 		len(l.Records), plural(len(l.Records), "", "s"), l.Ref.Name, short(l.Ref.Tip), signed, strings.Join(also, "; "))
+	if witnessed != "" {
+		a.printf("%s\n", witnessed)
+	}
 	return nil
 }
 

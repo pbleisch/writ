@@ -322,6 +322,41 @@ decision 0054), kept by the reader rather than by a git setting. writ refuses
 to record outside the writer clone, which is a guard rail; the branch
 protection is the fence.
 
+### A gate's file witness
+
+`check` and `status` read the files at the ledger's tip, and `verify` reads its
+history only as far as the clone has it. So a tip forced back past a release,
+or a branch rewritten without one, brings back the grant the release ended and
+passes. `verify --since` catches it, but needs the old tip in the clone, which
+a gate that fetches at depth 1 never has.
+
+A file witness needs only the tip. `--witness <file>` on `check`, `status` and
+`verify` names a file holding one `<blob> <path>` line, sorted by path, for
+every file of the last tip the gate accepted. A tip that lacks any listed path,
+or holds another blob at one, fails verification (exit 4). New files never
+trip it: acts are only ever added, so the files a gate accepted stay as long
+as the ledger does. Because it checks the set of files, which is what standing
+depends on, it also accepts a branch rebuilt from a verified tip's files, which
+a commit witness cannot.
+
+Two safeguards keep it from failing open:
+
+- A witness that is missing, unreadable, empty or malformed is an error
+  (exit 2), never a fresh start. `verify --seed-witness <file>` is the only way
+  to start one: it writes only when the ledger verifies and refuses a file that
+  exists, so starting over means removing the old witness first, on purpose.
+- `verify --witness <file> --update-witness` rewrites the witness only from a
+  tip that verified and held every file it listed, so the new witness holds
+  everything the old one did.
+
+The witness is the gate's own state, like its signer list. It is stored where
+only the gate writes it, and updated only by a job a pull request cannot
+change, such as a run on the protected branch after a merge; a
+pull-request-triggered job reads it and never writes it. It does not cover
+records added after the gate last updated it (a rewind can still drop those
+from the forge until a writer clone's next sync restores them), nor a witness
+someone deletes and seeds again from a rewound tip.
+
 Not closed by this version: an agent running as the same operating-system user
 as the writer that deliberately reads the writer's key file can still sign.
 Running agents as another user or in a sandbox, or keeping the signing key on
@@ -562,6 +597,11 @@ by number:
    edited after signing.
 7. A rewound ledger tip is refused with `--since`, and so is a tip that
    descends from the witness but deletes an act.
+8. A gate with a file witness refuses, from a depth 1 fetch, a tip that lost a
+   file it accepted, such as a rewind that drops a release; without the
+   witness that tip passes. A tip that holds other bytes at a witnessed path is
+   refused too, a tip that only adds passes, and a missing witness is an
+   error, never a fresh start (`witness_test.go`).
 
 ## Not in this version
 

@@ -297,3 +297,89 @@ func (l *lab) readAct(clone, path string) act.Record {
 	}
 	return rec
 }
+
+// Check 8: a gate that keeps a file witness refuses, from a depth 1 fetch, a
+// tip that lost a file it accepted: here a rewind that drops a release, which
+// brings back the grant the release ended. Without the witness that tip
+// passes, and verify --since cannot run at depth 1.
+func TestCheck8AFileWitnessRefusesARewindAtDepth1(t *testing.T) {
+	l := newLab(t)
+	l.approve(deliverable, "yes, approve step 1 as written")
+	l.mustWrit(l.writer, "ratify", "decision:0001-notes-live-in-a-corpus",
+		"--words", "ratified: notes live in a corpus", "--source", "chat:ratify")
+	beforeRelease := l.git(l.writer, "rev-parse", "refs/heads/writ")
+	l.mustWrit(l.writer, "release", deliverable, "--words", "release step 1", "--source", "chat:release")
+	release := l.git(l.writer, "diff-tree", "-r", "--name-only", "--no-commit-id", "refs/heads/writ")
+
+	// The gate seeds its witness once, from a tip it trusts.
+	witness := l.gateState("witness")
+	ci := l.ci("seed")
+	if l.git(ci, "rev-parse", "--is-shallow-repository") != "true" {
+		t.Fatal("the CI clone is not shallow")
+	}
+	l.expect(cli.ExitOK, ci, "verify", "--signers", l.signers, "--seed-witness", witness)
+	l.expect(cli.ExitNotGranted, ci, "check", deliverable, "--at", "main", "--signers", l.signers, "--witness", witness)
+	seeded := l.read(witness)
+	if !strings.Contains(seeded, " "+release+"\n") {
+		t.Fatalf("the witness does not list the release %s:\n%s", release, seeded)
+	}
+
+	// Someone with a forge credential rewinds the branch past the release.
+	l.git(l.root, "--git-dir", l.forge, "update-ref", "refs/heads/writ", beforeRelease)
+	ci = l.ci("after-rewind")
+	r := l.expect(cli.ExitOK, ci, "check", deliverable, "--at", "main", "--signers", l.signers)
+	if !strings.HasPrefix(r.out, "approved: ") {
+		t.Fatalf("without a witness the rewind should read as approved, the gap the witness closes:\n%s", r)
+	}
+	l.expect(cli.ExitOK, ci, "verify", "--signers", l.signers)
+	l.expect(cli.ExitInvalid, ci, "verify", "--signers", l.signers, "--since", l.git(l.writer, "rev-parse", "refs/heads/writ"))
+
+	r = l.expect(cli.ExitInvalid, ci, "check", deliverable, "--at", "main", "--signers", l.signers, "--witness", witness)
+	if !strings.HasPrefix(r.out, "no result: ") || !strings.Contains(r.out, release) || !strings.Contains(r.out, "lacks it") {
+		t.Errorf("check does not name the lost release:\n%s", r)
+	}
+	r = l.expect(cli.ExitInvalid, ci, "status", "--at", "main", "--signers", l.signers, "--witness", witness)
+	if !strings.Contains(r.out, "! "+release) {
+		t.Errorf("status does not name the lost release:\n%s", r)
+	}
+	l.expect(cli.ExitInvalid, ci, "verify", "--signers", l.signers, "--witness", witness, "--update-witness")
+	if got := l.read(witness); got != seeded {
+		t.Errorf("a refused tip rewrote the witness:\n%s", got)
+	}
+
+	// The writer's next sync restores the release, and the gate accepts again.
+	l.mustWrit(l.writer, "sync")
+	ci = l.ci("restored")
+	l.expect(cli.ExitNotGranted, ci, "check", deliverable, "--at", "main", "--signers", l.signers, "--witness", witness)
+	l.expect(cli.ExitOK, ci, "verify", "--signers", l.signers, "--witness", witness, "--update-witness")
+}
+
+// ci makes a fresh depth 1 fetch of the corpus and the ledger, as a CI job
+// does on each run.
+func (l *lab) ci(name string) string {
+	l.t.Helper()
+	dir := filepath.Join(l.root, "ci", name)
+	l.git(l.root, "init", "-q", dir)
+	l.git(dir, "fetch", "-q", "--depth", "1", l.url, "refs/heads/writ:refs/heads/writ", "refs/heads/main:refs/heads/main")
+	return dir
+}
+
+// gateState is a path in the directory a gate keeps between runs, which only
+// the gate writes. The directory exists; the file does not.
+func (l *lab) gateState(name string) string {
+	l.t.Helper()
+	dir := filepath.Join(l.root, "gate-state")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		l.t.Fatal(err)
+	}
+	return filepath.Join(dir, name)
+}
+
+func (l *lab) read(path string) string {
+	l.t.Helper()
+	b, err := os.ReadFile(path)
+	if err != nil {
+		l.t.Fatal(err)
+	}
+	return string(b)
+}

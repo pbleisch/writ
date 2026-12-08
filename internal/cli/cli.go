@@ -59,10 +59,12 @@ Writer (only in the clone writ init made for its signer):
 
 Readers (any clone that has the ledger branch):
   status    [--at <commit>] [--signers <file> [--rules <file>]] [--json]
+            [--witness <file>]
   check     <entry> [--by <principal>]... [<entry> [--by <principal>]...]...
-            --at <commit> --signers <file> [--rules <file>]
+            --at <commit> --signers <file> [--rules <file>] [--witness <file>]
   verify    --signers <file> [--rules <file>] [--since <commit>]
             [--sources <dir>]
+            [--witness <file> [--update-witness] | --seed-witness <file>]
   why       <entry> [--at <commit>] [--signers <file> [--rules <file>]]
   hash      <entry> [--at <commit>]
 
@@ -77,7 +79,12 @@ Reader flags: --branch writ, --remote origin, --ledger <rev> (read this
 revision as the ledger), --root <dir> (corpus@1 only: the corpus root, found
 from <dir>/_schema otherwise). --rules <file>: the gate's signer rules, whose
 acts count on which kinds; an act outside them is left out, and verify
-reports it.
+reports it. --witness <file>: the gate's file witness, one "<blob> <path>" line
+for each file of the last ledger tip it accepted; a tip that lacks one of
+them, or holds other bytes at one, fails verification. It needs only the tip,
+so it works from a depth 1 fetch. verify --update-witness rewrites it from a
+tip that verified; verify --seed-witness <file> starts one, and refuses a file
+that exists. A missing or unreadable witness is an error, never a fresh start.
 
 For a script or agent driving writ:
   agent     prints writ's instructions for it, as plain text
@@ -207,6 +214,14 @@ func newFlags(name string, a *app) *flag.FlagSet {
 // readerOpts are the flags every reader shares.
 type readerOpts struct {
 	branch, remote, ledgerRev, root, at, signers, rules string
+	// witness is the gate's file witness: every file of the last ledger tip
+	// it accepted.
+	witness string
+}
+
+// registerWitness registers --witness.
+func (o *readerOpts) registerWitness(fs *flag.FlagSet) {
+	fs.StringVar(&o.witness, "witness", "", "the gate's file witness: a tip that lacks a file it lists, or holds other bytes at one, fails verification")
 }
 
 // registerTrust registers --signers and --rules.
@@ -337,6 +352,12 @@ func (rd *reader) ledger() (*ledger.Ledger, ledger.Trust, error) {
 	if err != nil {
 		return nil, trust, err
 	}
+	var witness ledger.FileWitness
+	if rd.opts.witness != "" {
+		if witness, err = ledger.ReadFileWitness(rd.opts.witness); err != nil {
+			return nil, trust, exit(ExitError, "file witness: %v. A gate starts one only deliberately, with writ verify --seed-witness from a tip it trusts", err)
+		}
+	}
 	ref, err := ledger.Resolve(rd.app.repo, rd.opts.branch, rd.opts.remote, rd.opts.ledgerRev)
 	if err != nil {
 		return nil, trust, err
@@ -346,6 +367,9 @@ func (rd *reader) ledger() (*ledger.Ledger, ledger.Trust, error) {
 		return nil, trust, err
 	}
 	l.Admit(trust)
+	if witness != nil {
+		l.Problems = append(l.Problems, witness.Check(l.Files)...)
+	}
 	return l, trust, nil
 }
 

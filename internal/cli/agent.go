@@ -56,7 +56,8 @@ RECORDING A TOOL'S RESULT (a tool's writer only)
 
 READING
 
-  writ status [--at <commit>] [--signers <file> [--rules <file>]] [--json]
+  writ status [--at <commit>] [--signers <file> [--rules <file>]] [--json] \
+      [--witness <file>]
       standing of every entry whose kind binds, plus anything an act names
   writ why <entry> [--at <commit>] [--signers <file> [--rules <file>]]
       every act on one entry, oldest first, with words and source, or a
@@ -64,14 +65,20 @@ READING
   writ hash <entry> [--at <commit>]
       the entry's binding hash
   writ check <entry> [--by <principal>]... [<entry> ...] \
-      --at <commit> --signers <file> [--rules <file>]
+      --at <commit> --signers <file> [--rules <file>] [--witness <file>]
       the merge gate's question: is a grant in force for each entry as it is
       at this commit? --by after an entry: that signer's own grant must be in
       force on it. The first line of output says why.
   writ verify --signers <file> [--rules <file>] [--since <ledger tip>] \
-      [--sources <dir>]
+      [--sources <dir>] \
+      [--witness <file> [--update-witness] | --seed-witness <file>]
       for CI: every act well formed and signed by a listed signer, the
       history only adds; --since: still contains a tip verified before
+
+  --witness: the gate's file witness, every file of the last ledger tip it
+  accepted. A tip that lacks one or holds other bytes at one fails
+  verification (exit 4). It is the gate's to keep, seed and update; never
+  seed, update, edit or delete one to get past a refusal.
 
   --rules: the gate's signer rules, whose acts count on which kinds. Under
   them an act outside the gate's trust is left out and listed, and changes
@@ -93,7 +100,8 @@ EXIT CODES
   3   no ledger in this repository. Fetch the writ branch and run again. Never
       read it as empty or as a pass.
   4   the ledger fails verification (a malformed act, a bad or unlisted
-      signature, history that edits or removes an act, a rewind, words not in
+      signature, history that edits or removes an act, a rewind, a file the
+      gate's witness lists that the tip lacks or changed, words not in
       their source, a tool's act read without --rules, every pin left out by
       the rules; for verify, any act the rules leave out), or a write found it
       so. Stop and report it to the person; trust no standing from this
