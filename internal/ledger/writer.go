@@ -32,8 +32,8 @@ type Config struct {
 	Base string `json:"base"`
 	// Root is the corpus root inside the repository (often "docs").
 	Root string `json:"root"`
-	// Key is the signing key: a private key file, or a public key whose
-	// private half an agent holds.
+	// Key is the signing key: a writ private key file (PKCS#8 PEM, as writ
+	// keygen writes one).
 	Key string `json:"key"`
 	// As is the principal acts are recorded by, and the name the key is listed
 	// under on signer lists.

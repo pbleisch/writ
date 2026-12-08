@@ -10,12 +10,14 @@ import (
 	"testing"
 
 	"github.com/pbleisch/writ/internal/cli"
+	"github.com/pbleisch/writ/internal/sig"
 )
 
 // lab is a scratch world for one test: a corpus repository made from
 // testdata/lab, a bare "forge" it is pushed to over file://, the owner's
-// working clone, a writer clone made by writ init, and two keys: the
-// supervisor's, which is on the signer list, and a worker's, which is not.
+// working clone, a writer clone made by writ init, and two ML-DSA-65 keys:
+// the supervisor's, which is on the signer list, and a worker's, which is
+// not.
 type lab struct {
 	t       *testing.T
 	root    string
@@ -32,10 +34,8 @@ const deliverable = "deliverable:lab-feeder-step-one"
 
 func needTools(t *testing.T) {
 	t.Helper()
-	for _, tool := range []string{"git", "ssh-keygen"} {
-		if _, err := exec.LookPath(tool); err != nil {
-			t.Skipf("%s is not installed", tool)
-		}
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("git is not installed")
 	}
 }
 
@@ -104,15 +104,30 @@ func newLabWith(t *testing.T, initFlags ...string) *lab {
 	return l
 }
 
+// keygen makes a writer's key, as writ keygen --alg ml-dsa-65 does: a
+// private key file and its .pub beside it. It returns the private key's path.
 func (l *lab) keygen(name string) string {
+	l.t.Helper()
+	return l.keygenAlg(name, sig.MLDSA65)
+}
+
+// keygenAlg is keygen for a key of alg, such as a recovery key's
+// slh-dsa-sha2-128s.
+func (l *lab) keygenAlg(name string, alg sig.Algorithm) string {
 	l.t.Helper()
 	p := filepath.Join(l.root, "keys", name)
 	if err := os.MkdirAll(filepath.Dir(p), 0o700); err != nil {
 		l.t.Fatal(err)
 	}
-	out, err := exec.Command("ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-C", name, "-f", p).CombinedOutput()
+	k, err := sig.GenerateKey(alg)
 	if err != nil {
-		l.t.Fatalf("ssh-keygen: %v\n%s", err, out)
+		l.t.Fatal(err)
+	}
+	if err := sig.WritePrivateKeyFile(p, k); err != nil {
+		l.t.Fatal(err)
+	}
+	if err := sig.WritePublicKeyFile(p+".pub", k.Public()); err != nil {
+		l.t.Fatal(err)
 	}
 	return p
 }

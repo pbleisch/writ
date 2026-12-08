@@ -10,7 +10,7 @@ import (
 	"github.com/pbleisch/writ/internal/act"
 	"github.com/pbleisch/writ/internal/gitx"
 	"github.com/pbleisch/writ/internal/ledger"
-	"github.com/pbleisch/writ/internal/sshsig"
+	"github.com/pbleisch/writ/internal/sig"
 )
 
 // setAsideOwn records a signer's set-aside of one of its own counted grants: a
@@ -103,7 +103,11 @@ func (a *app) setAsideOwn(args []string) error {
 	if err := s.Validate(); err != nil {
 		return exit(ExitRefused, "refusing to set aside: %v", err)
 	}
-	rec, err := signAside(w.Cfg.Key, s)
+	k, err := w.Cfg.SigningKey()
+	if err != nil {
+		return exit(ExitRefused, "refusing to set aside: %v", err)
+	}
+	rec, err := signAside(k, s)
 	if err != nil {
 		return exit(ExitRefused, "refusing to set aside: %v", err)
 	}
@@ -134,7 +138,7 @@ func (a *app) recoverSetAside(args []string) error {
 	}
 	var key, as, by, words, source string
 	fs := newFlags("recover set-aside", a)
-	fs.StringVar(&key, "key", "", "the recovery key: a private key, or a public key held by ssh-agent")
+	fs.StringVar(&key, "key", "", "the recovery key's private key file, from writ keygen")
 	fs.StringVar(&as, "as", "", "the principal the recovery key is listed under (default: the one the signer list names for it)")
 	fs.StringVar(&by, "by", "", "the person deciding the recovery")
 	fs.StringVar(&words, "words", "", "their exact words")
@@ -157,19 +161,20 @@ func (a *app) recoverSetAside(args []string) error {
 	if trust.Signers == nil {
 		return exit(ExitRefused, "refusing to recover: this writer clone has no signer list, so it cannot tell a recovery key from any other; re-run writ init with --signers")
 	}
-	pub, err := sshsig.PublicKeyOf(key)
+	recoveryKey, err := ledger.SigningKey(key)
 	if err != nil {
 		return exit(ExitError, "--key: %v", err)
 	}
+	pub := recoveryKey.Public()
 	listed := trust.Signers.ExplicitPrincipals(pub, act.RecoverNamespace)
 	switch {
 	case len(listed) == 0:
 		return exit(ExitRefused, "refusing to recover: key %s is not a recovery key on %s; a recovery key's line names the namespace itself: <principal> namespaces=\"%s\" <key>",
-			sshsig.Fingerprint(pub), w.Cfg.Signers, act.RecoverNamespace)
+			pub.Fingerprint(), w.Cfg.Signers, act.RecoverNamespace)
 	case as != "" && !slices.Contains(listed, as):
-		return exit(ExitRefused, "refusing to recover: %s lists key %s as a recovery key for %s, not for %s", w.Cfg.Signers, sshsig.Fingerprint(pub), strings.Join(listed, ", "), as)
+		return exit(ExitRefused, "refusing to recover: %s lists key %s as a recovery key for %s, not for %s", w.Cfg.Signers, pub.Fingerprint(), strings.Join(listed, ", "), as)
 	case as == "" && len(listed) > 1:
-		return exit(ExitError, "%s lists key %s as a recovery key for %s; name one with --as", w.Cfg.Signers, sshsig.Fingerprint(pub), strings.Join(listed, ", "))
+		return exit(ExitError, "%s lists key %s as a recovery key for %s; name one with --as", w.Cfg.Signers, pub.Fingerprint(), strings.Join(listed, ", "))
 	case as == "":
 		as = listed[0]
 	}
@@ -201,7 +206,7 @@ func (a *app) recoverSetAside(args []string) error {
 	if err := s.Validate(); err != nil {
 		return exit(ExitRefused, "refusing to recover: %v", err)
 	}
-	rec, err := signAside(key, s)
+	rec, err := signAside(recoveryKey, s)
 	if err != nil {
 		return exit(ExitRefused, "refusing to recover: %v", err)
 	}
@@ -279,25 +284,14 @@ func locate(r gitx.Repo, tip, ref string) (string, []byte, error) {
 	return path, data, nil
 }
 
-// signAside signs a set-aside under its authority's namespace and checks the
-// key ssh-keygen used is the one given.
-func signAside(key string, s act.Aside) (act.AsideRecord, error) {
-	armored, err := sshsig.Sign(key, s.Namespace(), s.Canonical())
+// signAside signs a set-aside with key under its authority's namespace. The
+// signature is verified before it is returned, and the envelope names key.
+func signAside(key sig.Signer, s act.Aside) (act.AsideRecord, error) {
+	env, err := ledger.Sign(key, s.Namespace(), s.Canonical())
 	if err != nil {
 		return act.AsideRecord{}, err
 	}
-	want, err := sshsig.PublicKeyOf(key)
-	if err != nil {
-		return act.AsideRecord{}, err
-	}
-	sig, err := sshsig.Parse(armored)
-	if err != nil {
-		return act.AsideRecord{}, err
-	}
-	if sshsig.Fingerprint(sig.PublicKey) != sshsig.Fingerprint(want) {
-		return act.AsideRecord{}, fmt.Errorf("ssh-keygen signed with %s, not the key %s", sshsig.Fingerprint(sig.PublicKey), sshsig.Fingerprint(want))
-	}
-	return act.AsideRecord{Aside: s, Sig: armored}, nil
+	return act.AsideRecord{Aside: s, Sig: env}, nil
 }
 
 // admitWith reads the ledger as the writer's trust would with the new

@@ -13,9 +13,8 @@ import (
 // Record is an act and its signature: the content of one file.
 type Record struct {
 	Act Act
-	// Sig is an armored SSH signature (ssh-keygen -Y sign -n writ-act@v1) over
-	// Act.Canonical().
-	Sig string
+	// Sig is the signature over Act.Canonical(), under Namespace.
+	Sig Sig
 }
 
 // ID is the act's id.
@@ -29,7 +28,7 @@ func (r Record) File() []byte { return render("act", r.Act.fields(), r.Sig) }
 
 // render writes a signed record's file: one object holding the record under
 // its name, then its signature.
-func render(name string, fs []field, sig string) []byte {
+func render(name string, fs []field, s Sig) []byte {
 	var b strings.Builder
 	b.WriteString("{\n  ")
 	writeString(&b, name)
@@ -45,7 +44,7 @@ func render(name string, fs []field, sig string) []byte {
 		b.WriteByte('\n')
 	}
 	b.WriteString("  },\n  \"sig\": ")
-	writeString(&b, sig)
+	s.write(&b)
 	b.WriteString("\n}\n")
 	return []byte(b.String())
 }
@@ -62,9 +61,9 @@ func Parse(path string, data []byte) (Record, error) {
 	if err := exactKeys("the file", top, []string{"act", "sig"}); err != nil {
 		return Record{}, err
 	}
-	var sig string
-	if err := json.Unmarshal(top["sig"], &sig); err != nil {
-		return Record{}, fmt.Errorf("sig is not a string")
+	sig, err := parseSig(top["sig"])
+	if err != nil {
+		return Record{}, err
 	}
 	var raw map[string]json.RawMessage
 	if err := strictDecode(top["act"], &raw); err != nil {
@@ -76,16 +75,12 @@ func Parse(path string, data []byte) (Record, error) {
 		"at": &a.At, "at_commit": &a.AtCommit, "entry": &a.Entry,
 		"kind": &a.Kind, "recorded_by": &a.RecordedBy, "source": &a.Source,
 	}
-	ints := map[string]*int{"v": &a.V}
-	// The version, the kind and whether a tool made it decide which keys the
-	// act must have.
+	// The kind and whether a tool made it decide which keys the act must
+	// have.
 	if kindRaw, ok := raw["kind"]; ok {
 		_ = json.Unmarshal(kindRaw, &a.Kind)
 	}
-	if vRaw, ok := raw["v"]; ok {
-		a.V, _ = strconv.Atoi(string(vRaw))
-	}
-	want := []string{"at", "at_commit", "entry", "kind", "recorded_by", "source", "v"}
+	want := []string{"at", "at_commit", "entry", "kind", "recorded_by", "source", "v", "verb"}
 	if _, tool := raw["tool"]; tool {
 		strs["tool"], strs["result"], strs["report"] = &a.Tool, &a.Result, &a.Report
 		want = append(want, "tool", "result", "report")
@@ -93,23 +88,10 @@ func Parse(path string, data []byte) (Record, error) {
 		strs["by"], strs["words"] = &a.By, &a.Words
 		want = append(want, "by", "words")
 	}
-	grant := a.Kind != Retire
-	if grant {
-		strs["hash"] = &a.Hash
-		want = append(want, "hash")
-	}
-	if a.V == Legacy {
-		if grant {
-			ints["norm"] = &a.Norm
-			want = append(want, "norm")
-		}
-	} else {
-		strs["verb"] = &a.Verb
-		want = append(want, "verb")
-		if grant {
-			strs["binder"] = &a.Binder
-			want = append(want, "binder")
-		}
+	strs["verb"] = &a.Verb
+	if a.Kind != Retire {
+		strs["hash"], strs["binder"] = &a.Hash, &a.Binder
+		want = append(want, "hash", "binder")
 	}
 	if err := exactKeys("the act", raw, want); err != nil {
 		return Record{}, err
@@ -119,13 +101,11 @@ func Parse(path string, data []byte) (Record, error) {
 			return Record{}, fmt.Errorf("%s is not a string", k)
 		}
 	}
-	for k, p := range ints {
-		n, err := strconv.Atoi(string(raw[k]))
-		if err != nil {
-			return Record{}, fmt.Errorf("%s is not an integer", k)
-		}
-		*p = n
+	n, err := strconv.Atoi(string(raw["v"]))
+	if err != nil {
+		return Record{}, fmt.Errorf("v is not an integer")
 	}
+	a.V = n
 	if err := a.Validate(); err != nil {
 		return Record{}, err
 	}

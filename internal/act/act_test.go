@@ -1,11 +1,24 @@
 package act
 
 import (
+	"reflect"
 	"strings"
 	"testing"
+
+	"github.com/pbleisch/writ/internal/sig"
 )
 
-// sample is a version 2 grant: it records its verb and its binder.
+// fakeSig is a well-formed envelope whose signature verifies under no key:
+// what Parse needs, which checks a record's shape and not its signature.
+func fakeSig() Sig {
+	v := make([]byte, sig.MLDSA65.SignatureSize())
+	for i := range v {
+		v[i] = byte(i)
+	}
+	return Sig{Alg: sig.MLDSA65, Key: "sha256:" + strings.Repeat("e3", 32), Value: v}
+}
+
+// sample is a grant: it records its verb and its binder.
 func sample() Act {
 	return Act{
 		V:          Version,
@@ -23,63 +36,35 @@ func sample() Act {
 	}
 }
 
-// legacy is a version 1 grant, as the first writ wrote it: no verb, and norm
-// 1 where a version 2 act names its binder.
-func legacy() Act {
-	a := sample()
-	a.V, a.Verb, a.Binder, a.Norm = Legacy, "", "", 1
-	return a
-}
-
 // The signed bytes are fixed by the act alone: sorted keys, no whitespace,
-// RFC 8785 escaping. A change here would invalidate every signature ever made,
-// so a version 1 act's bytes are exactly what the first writ signed.
+// RFC 8785 escaping. A change here would invalidate every signature ever made.
 func TestCanonicalBytesAreFixed(t *testing.T) {
-	a := legacy()
+	a := sample()
 	a.Words = "quote \" backslash \\ newline \n tab \t bell \a é"
-	want := `{"at":"2026-12-06T00:35:52Z","at_commit":"` + a.AtCommit + `","by":"Alex",` +
-		`"entry":"deliverable:feeder-step-one","hash":"` + a.Hash + `","kind":"grant","norm":1,` +
-		`"recorded_by":"trusted-agent","source":"chat:feeder-step-one-approval","v":1,` +
+	want := `{"at":"2026-12-06T00:35:52Z","at_commit":"` + a.AtCommit + `","binder":"corpus@1","by":"Alex",` +
+		`"entry":"deliverable:feeder-step-one","hash":"` + a.Hash + `","kind":"grant",` +
+		`"recorded_by":"trusted-agent","source":"chat:feeder-step-one-approval","v":3,"verb":"approve",` +
 		`"words":"quote \" backslash \\ newline \n tab \t bell \u0007 é"}`
 	if got := string(a.Canonical()); got != want {
 		t.Fatalf("canonical bytes\n got %s\nwant %s", got, want)
-	}
-
-	b := legacy()
-	b.Kind, b.Hash, b.Norm = Retire, "", 0
-	if strings.Contains(string(b.Canonical()), "hash") || strings.Contains(string(b.Canonical()), "norm") {
-		t.Errorf("a retire carries a hash: %s", b.Canonical())
-	}
-
-	v2 := sample()
-	want = `{"at":"2026-12-06T00:35:52Z","at_commit":"` + v2.AtCommit + `","binder":"corpus@1","by":"Alex",` +
-		`"entry":"deliverable:feeder-step-one","hash":"` + v2.Hash + `","kind":"grant",` +
-		`"recorded_by":"trusted-agent","source":"chat:feeder-step-one-approval","v":2,"verb":"approve",` +
-		`"words":"yes, approve step 1 as written"}`
-	if got := string(v2.Canonical()); got != want {
-		t.Fatalf("version 2 canonical bytes\n got %s\nwant %s", got, want)
 	}
 	r := sample()
 	r.Kind, r.Verb, r.Hash, r.Binder = Retire, Release, "", ""
 	want = `{"at":"2026-12-06T00:35:52Z","at_commit":"` + r.AtCommit + `","by":"Alex",` +
 		`"entry":"deliverable:feeder-step-one","kind":"retire",` +
-		`"recorded_by":"trusted-agent","source":"chat:feeder-step-one-approval","v":2,"verb":"release",` +
+		`"recorded_by":"trusted-agent","source":"chat:feeder-step-one-approval","v":3,"verb":"release",` +
 		`"words":"yes, approve step 1 as written"}`
 	if got := string(r.Canonical()); got != want {
-		t.Fatalf("version 2 retire bytes\n got %s\nwant %s", got, want)
+		t.Fatalf("retire bytes\n got %s\nwant %s", got, want)
 	}
 }
 
-// A version 1 grant was hashed by corpus@1; a version 2 grant names its
-// binder; a retire has none.
+// A grant names its binder; a retire has none.
 func TestBinderOf(t *testing.T) {
-	if got := legacy().BinderOf(); got != "corpus@1" {
-		t.Errorf("a version 1 grant's binder is %q", got)
-	}
 	a := sample()
 	a.Binder = "files@1"
 	if got := a.BinderOf(); got != "files@1" {
-		t.Errorf("a version 2 grant's binder is %q", got)
+		t.Errorf("a grant's binder is %q", got)
 	}
 	a.Kind, a.Verb, a.Hash, a.Binder = Retire, Release, "", ""
 	if got := a.BinderOf(); got != "" {
@@ -103,32 +88,24 @@ func TestIDAndPathNameTheContent(t *testing.T) {
 }
 
 func TestAFileRoundTripsAndNothingElseParses(t *testing.T) {
-	r := Record{Act: sample(), Sig: "-----BEGIN SSH SIGNATURE-----\nAAAA\n-----END SSH SIGNATURE-----\n"}
+	r := Record{Act: sample(), Sig: fakeSig()}
 	file := r.File()
 	got, err := Parse(r.Act.Path(), file)
 	if err != nil {
 		t.Fatalf("Parse: %v\n%s", err, file)
 	}
-	if got != r {
+	if !reflect.DeepEqual(got, r) {
 		t.Fatalf("round trip changed the record: %+v", got)
 	}
 
 	retire := sample()
 	retire.Kind, retire.Verb, retire.Hash, retire.Binder = Retire, Release, "", ""
-	old := legacy()
-	oldRetire := legacy()
-	oldRetire.Kind, oldRetire.Hash, oldRetire.Norm = Retire, "", 0
-	for name, a := range map[string]Act{"a retire": retire, "a version 1 grant": old, "a version 1 retire": oldRetire} {
-		rr := Record{Act: a, Sig: r.Sig}
-		got, err := Parse(a.Path(), rr.File())
-		if err != nil {
-			t.Fatalf("%s did not round trip: %v\n%s", name, err, rr.File())
-		}
-		if got != rr {
-			t.Fatalf("%s changed in a round trip: %+v", name, got)
-		}
+	rr := Record{Act: retire, Sig: r.Sig}
+	if got, err := Parse(retire.Path(), rr.File()); err != nil {
+		t.Fatalf("a retire did not round trip: %v\n%s", err, rr.File())
+	} else if !reflect.DeepEqual(got, rr) {
+		t.Fatalf("a retire changed in a round trip: %+v", got)
 	}
-	oldFile := string(Record{Act: old, Sig: r.Sig}.File())
 
 	for _, tc := range []struct {
 		name string
@@ -136,14 +113,14 @@ func TestAFileRoundTripsAndNothingElseParses(t *testing.T) {
 		data string
 	}{
 		{"another path", "acts/2025/" + r.ID() + ".json", string(file)},
-		{"compact JSON", r.Act.Path(), `{"act":` + string(r.Act.Canonical()) + `,"sig":"x"}`},
+		{"compact JSON", r.Act.Path(), `{"act":` + string(r.Act.Canonical()) + `,"sig":{"alg":"ml-dsa-65","key":"` + r.Sig.Key + `","value":"AAAA"}}`},
 		{"an escaped é", r.Act.Path(), strings.Replace(string(file), "Alex", `Aléx`, 1)},
 		{"an unknown key", r.Act.Path(), strings.Replace(string(file), `"at": `, `"extra": "x",`+"\n    "+`"at": `, 1)},
 		{"a missing key", r.Act.Path(), strings.Replace(string(file), `    "by": "Alex",`+"\n", "", 1)},
-		{"a string version", r.Act.Path(), strings.Replace(string(file), `"v": 2`, `"v": "2"`, 1)},
+		{"a string version", r.Act.Path(), strings.Replace(string(file), `"v": 3`, `"v": "3"`, 1)},
 		{"a hash on a retire", retire.Path(), strings.Replace(string(file), `"kind": "grant"`, `"kind": "retire"`, 1)},
-		{"a version 1 act claiming version 2", old.Path(), strings.Replace(oldFile, `"v": 1`, `"v": 2`, 1)},
-		{"a version 2 act claiming version 1", r.Act.Path(), strings.Replace(string(file), `"v": 2`, `"v": 1`, 1)},
+		{"version 2", r.Act.Path(), strings.Replace(string(file), `"v": 3`, `"v": 2`, 1)},
+		{"version 1", r.Act.Path(), strings.Replace(string(file), `"v": 3`, `"v": 1`, 1)},
 		{"trailing data", r.Act.Path(), string(file) + "{}"},
 		{"not JSON", r.Act.Path(), "nope"},
 	} {
@@ -168,14 +145,15 @@ func TestValidateRefusesWhatAnActCannotSay(t *testing.T) {
 		{"a bare slug", func(a *Act) { a.Entry = "feeder-step-one" }},
 		{"a slug that climbs", func(a *Act) { a.Entry = "file:docs/../../etc" }},
 		{"a short hash", func(a *Act) { a.Hash = "sha256:6a65" }},
-		{"a norm", func(a *Act) { a.Norm = 1 }},
 		{"no binder", func(a *Act) { a.Binder = "" }},
 		{"a binder with no version", func(a *Act) { a.Binder = "corpus" }},
 		{"no verb", func(a *Act) { a.Verb = "" }},
 		{"a verb writ does not have", func(a *Act) { a.Verb = "accept" }},
 		{"a grant made by release", func(a *Act) { a.Verb = Release }},
 		{"another kind", func(a *Act) { a.Kind = "ratified" }},
-		{"another version", func(a *Act) { a.V = 3 }},
+		{"version 2", func(a *Act) { a.V = 2 }},
+		{"version 1", func(a *Act) { a.V = 1 }},
+		{"a later version", func(a *Act) { a.V = 4 }},
 		{"a source with a newline", func(a *Act) { a.Source = "a\nb" }},
 	} {
 		a := sample()
@@ -184,24 +162,8 @@ func TestValidateRefusesWhatAnActCannotSay(t *testing.T) {
 			t.Errorf("%s: valid", tc.name)
 		}
 	}
-	for _, tc := range []struct {
-		name string
-		edit func(*Act)
-	}{
-		{"another norm", func(a *Act) { a.Norm = 2 }},
-		{"a verb", func(a *Act) { a.Verb = Approve }},
-		{"a binder", func(a *Act) { a.Binder = "corpus@1" }},
-	} {
-		a := legacy()
-		tc.edit(&a)
-		if err := a.Validate(); err == nil {
-			t.Errorf("version 1, %s: valid", tc.name)
-		}
-	}
-	for name, a := range map[string]Act{"the sample": sample(), "the version 1 sample": legacy()} {
-		if err := a.Validate(); err != nil {
-			t.Fatalf("%s is invalid: %v", name, err)
-		}
+	if err := sample().Validate(); err != nil {
+		t.Fatalf("the sample is invalid: %v", err)
 	}
 	retire := sample()
 	retire.Kind, retire.Verb, retire.Hash, retire.Binder = Retire, Approve, "", ""
@@ -232,7 +194,7 @@ func TestAToolActsBytesAreFixed(t *testing.T) {
 	want := `{"at":"2026-12-06T00:35:52Z","at_commit":"` + a.AtCommit + `","binder":"corpus@1",` +
 		`"entry":"scan:9f3c2e1","hash":"` + a.Hash + `","kind":"grant","recorded_by":"scanner",` +
 		`"report":"` + a.Report + `","result":"clean: 0 findings","source":"ci:scans/9f3c2e1.json",` +
-		`"tool":"trivy 0.58.1","v":2,"verb":"ratify"}`
+		`"tool":"trivy 0.58.1","v":3,"verb":"ratify"}`
 	if got := string(a.Canonical()); got != want {
 		t.Fatalf("a tool's canonical bytes\n got %s\nwant %s", got, want)
 	}
@@ -240,7 +202,7 @@ func TestAToolActsBytesAreFixed(t *testing.T) {
 	r.Kind, r.Verb, r.Hash, r.Binder = Retire, Release, "", ""
 	want = `{"at":"2026-12-06T00:35:52Z","at_commit":"` + r.AtCommit + `","entry":"scan:9f3c2e1","kind":"retire",` +
 		`"recorded_by":"scanner","report":"` + r.Report + `","result":"clean: 0 findings",` +
-		`"source":"ci:scans/9f3c2e1.json","tool":"trivy 0.58.1","v":2,"verb":"release"}`
+		`"source":"ci:scans/9f3c2e1.json","tool":"trivy 0.58.1","v":3,"verb":"release"}`
 	if got := string(r.Canonical()); got != want {
 		t.Fatalf("a tool's retire bytes\n got %s\nwant %s", got, want)
 	}
@@ -253,7 +215,7 @@ func TestAToolActsBytesAreFixed(t *testing.T) {
 }
 
 func TestAToolActRoundTripsAndKeepsItsShape(t *testing.T) {
-	sig := "-----BEGIN SSH SIGNATURE-----\nAAAA\n-----END SSH SIGNATURE-----\n"
+	sig := fakeSig()
 	retire := tool()
 	retire.Kind, retire.Verb, retire.Hash, retire.Binder = Retire, Release, "", ""
 	for name, a := range map[string]Act{"a tool's grant": tool(), "a tool's retire": retire} {
@@ -262,7 +224,7 @@ func TestAToolActRoundTripsAndKeepsItsShape(t *testing.T) {
 		if err != nil {
 			t.Fatalf("%s did not round trip: %v\n%s", name, err, r.File())
 		}
-		if got != r {
+		if !reflect.DeepEqual(got, r) {
 			t.Fatalf("%s changed in a round trip: %+v", name, got)
 		}
 	}
@@ -298,7 +260,7 @@ func TestValidateKeepsToolsAndPeopleApart(t *testing.T) {
 		{"no source", func(a *Act) { a.Source = "" }},
 		{"words", func(a *Act) { a.Words = "looks fine to me" }},
 		{"a person", func(a *Act) { a.By = "Alex" }},
-		{"version 1", func(a *Act) { a.V, a.Verb, a.Binder, a.Norm = Legacy, "", "", 1 }},
+		{"version 2", func(a *Act) { a.V = 2 }},
 	} {
 		a := tool()
 		tc.edit(&a)

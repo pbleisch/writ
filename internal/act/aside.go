@@ -14,11 +14,13 @@ import (
 	"unicode/utf8"
 )
 
-// AsideVersion is the set-aside record format version.
-const AsideVersion = 1
+// AsideVersion is the set-aside record format version. Version 2 is signed in
+// writ's own envelope (see [Sig]); version 1, signed with an SSH signature, is
+// not read.
+const AsideVersion = 2
 
-// RecoverNamespace is the SSH signature namespace a recovery set-aside is
-// signed under. Only a key whose signer-list line names it explicitly in
+// RecoverNamespace is the signature namespace a recovery set-aside is signed
+// under. Only a key whose signer-list line names it explicitly in
 // namespaces="..." may sign one, so no key listed for any namespace, as every
 // key listed before set-asides existed is, gains the power.
 const RecoverNamespace = "writ-recover@v1"
@@ -64,7 +66,7 @@ type Aside struct {
 // AsideRecord is a set-aside and its signature: the content of one file.
 type AsideRecord struct {
 	Aside Aside
-	Sig   string
+	Sig   Sig
 }
 
 // IsTool reports a tool's set-aside of its own grant.
@@ -236,9 +238,9 @@ func ParseAside(path string, data []byte) (AsideRecord, error) {
 	if err := exactKeys("the file", top, []string{"aside", "sig"}); err != nil {
 		return AsideRecord{}, err
 	}
-	var sig string
-	if err := json.Unmarshal(top["sig"], &sig); err != nil {
-		return AsideRecord{}, fmt.Errorf("sig is not a string")
+	sig, err := parseSig(top["sig"])
+	if err != nil {
+		return AsideRecord{}, err
 	}
 	var raw map[string]json.RawMessage
 	if err := strictDecode(top["aside"], &raw); err != nil {

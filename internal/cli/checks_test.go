@@ -8,15 +8,14 @@ package cli_test
 // below.
 
 import (
-	"bytes"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
 
 	"github.com/pbleisch/writ/internal/act"
 	"github.com/pbleisch/writ/internal/cli"
+	"github.com/pbleisch/writ/internal/ledger"
 )
 
 const checkLine = "    - A person looking at the page can tell which bird is new.\n"
@@ -145,7 +144,7 @@ func TestCheck6ForeignAndTamperedActsAreRefused(t *testing.T) {
 			Hash: l.mustWrit(l.writer, "hash", "decision:0003-work-is-committed-through-a-deliverable").out[:71], Binder: "corpus@1",
 			AtCommit: approved, At: "2026-12-06T09:00:00Z", By: "Alex", RecordedBy: "trusted-agent",
 			Words: "ratify 0003", Source: "chat:nothing"}
-		l.pushAct(worker, forged, l.worker, "")
+		l.pushAct(worker, forged, l.worker, act.Sig{})
 
 		gate := l.reader("gate-6a")
 		r := l.expect(cli.ExitInvalid, gate, "verify", "--signers", l.signers)
@@ -190,7 +189,7 @@ func TestCheck6ForeignAndTamperedActsAreRefused(t *testing.T) {
 		l.pushAct(worker, rec.Act, "", rec.Sig)
 		gate2 := l.reader("gate-6c")
 		r = l.expect(cli.ExitInvalid, gate2, "verify", "--signers", l.signers)
-		if !strings.Contains(r.out, "does not match") {
+		if !strings.Contains(r.out, "signature does not verify") {
 			t.Errorf("verify does not report the bad signature:\n%s", r.out)
 		}
 	})
@@ -243,14 +242,14 @@ func TestCheck7ARewoundTipIsRefusedWithSince(t *testing.T) {
 }
 
 // pushAct commits an act file to the forge's ledger from a clone, as a worker
-// with a forge credential could. With key, the act is signed by it; with sig,
+// with a forge credential could. With key, the act is signed by it; with s,
 // that signature is used as it is.
-func (l *lab) pushAct(clone string, a act.Act, key, sig string) {
+func (l *lab) pushAct(clone string, a act.Act, key string, s act.Sig) {
 	l.t.Helper()
 	if key != "" {
-		sig = l.sign(key, a.Canonical())
+		s = l.sign(key, a.Canonical())
 	}
-	rec := act.Record{Act: a, Sig: sig}
+	rec := act.Record{Act: a, Sig: s}
 	if !l.onBranch(clone, "writ") {
 		l.git(clone, "checkout", "-q", "writ")
 	}
@@ -260,16 +259,25 @@ func (l *lab) pushAct(clone string, a act.Act, key, sig string) {
 	l.git(clone, "push", "-q", "origin", "writ")
 }
 
-// sign signs bytes as an act is signed, with ssh-keygen and the given key.
-func (l *lab) sign(key string, data []byte) string {
+// sign signs bytes as an act is signed, with the given key file.
+func (l *lab) sign(key string, data []byte) act.Sig {
 	l.t.Helper()
-	cmd := exec.Command("ssh-keygen", "-Y", "sign", "-q", "-f", key, "-n", act.Namespace)
-	cmd.Stdin = bytes.NewReader(data)
-	out, err := cmd.Output()
+	return l.signUnder(key, act.Namespace, data)
+}
+
+// signUnder signs bytes under namespace with the given key file, as writ
+// does.
+func (l *lab) signUnder(key, namespace string, data []byte) act.Sig {
+	l.t.Helper()
+	k, err := ledger.SigningKey(key)
 	if err != nil {
 		l.t.Fatal(err)
 	}
-	return string(out)
+	s, err := ledger.Sign(k, namespace, data)
+	if err != nil {
+		l.t.Fatal(err)
+	}
+	return s
 }
 
 func (l *lab) onBranch(clone, branch string) bool {
