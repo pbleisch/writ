@@ -156,6 +156,8 @@ NEVER
   - Push to the writ branch, or force-push anything, other than through writ.
   - Edit a signer list, signer rules, a retired key's record set, a key or a
     writer clone's configuration from a task.
+  - Run writ keygen. Keys are made by the person or operator, never by an
+    agent.
   - Record words the person did not say, or an act they have not made.
   - Set anything aside without the person's own words for it, or run writ
     recover.

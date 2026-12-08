@@ -140,6 +140,22 @@ works in, and pushes each act as it records it. Most ledgers have one: the
 agent that records a person's acts. The forge should protect the branch: a
 push allowlist of the writers' deploy keys only, force push off.
 
+## Making a key
+
+```sh
+writ keygen --alg ml-dsa-65 --out ~/writ/keys/signing          # a writer's key
+writ keygen --alg slh-dsa-sha2-128s --out ~/writ/keys/recovery # a recovery key
+writ keygen --public ~/writ/keys/signing                       # its .pub line again
+```
+
+`keygen` writes the private key, PKCS#8 in PEM with mode 0600, and the public
+key beside it in `<file>.pub`: one line, the algorithm and the base64 of the
+key's SubjectPublicKeyInfo. It prints the key's fingerprint and a signer-list
+line to fill in with the principal. `--alg` is required: a writer's key and a
+recovery key use different algorithms. writ refuses an unknown algorithm, one
+it no longer makes keys of, and an output file that exists (exit 2). Keys are
+made by the person or the operator, never by an agent.
+
 ## Writer
 
 ```sh
