@@ -202,33 +202,46 @@ func TestRestoreALedgerRewrittenWithConflictingBytes(t *testing.T) {
 	l.expect(cli.ExitOK, l.ci("update"), "verify", "--signers", l.signers, "--witness", witness, "--update-witness")
 }
 
-// Case 3 again, with the change committed on top of the forge's tip: a writer
-// clone that syncs takes it as the forge moving forward and adopts it, so its
-// branch holds the forged file too. The known-good tip is then in that
-// clone's reflog; the restore resets every writer clone that holds the
-// changed file, and both record again.
-func TestRestoreALedgerWhoseWriterAdoptedConflictingBytes(t *testing.T) {
+// Case 3 again, with the change committed on top of the forge's tip: each
+// writer clone's sync refuses it, naming the file and the commit, and keeps
+// its own tip, which is the known-good tip. A clone that holds the change
+// anyway, as one that took it before sync refused such commits does, is reset
+// by the restore; both record again.
+func TestRestoreALedgerChangedOnTopOfTheWritersTip(t *testing.T) {
 	l := newLab(t)
 	witness := l.seedGate()
 	approval := l.pathOf(strings.Fields(l.git(l.writer, "log", "-1", "--format=%b", "refs/heads/writ~1"))[1])
 	other := filepath.Join(l.root, "agent-home", "ledgers", "lab-2")
 	l.mustWrit(l.root, "init", "--corpus", l.url, "--dir", other, "--key", l.key,
 		"--as", "trusted-agent", "--by", "Alex", "--signers", l.signers)
+	good := l.git(l.writer, "rev-parse", "refs/heads/writ")
 
 	hand := l.reader("hand")
 	l.git(hand, "checkout", "-q", "writ")
 	l.write(filepath.Join(hand, filepath.FromSlash(approval)), string(l.forgedCopy(approval)))
 	l.git(hand, "commit", "-q", "-am", "swap a file")
 	l.git(hand, "push", "-q", "origin", "writ")
+	changed := l.git(hand, "rev-parse", "HEAD")
 
 	l.gateCheck(cli.ExitInvalid, "changed", witness)
-	l.mustWrit(other, "sync") // adopts the change, calling the forge in step
+	for _, w := range []string{l.writer, other} {
+		r := l.expect(cli.ExitInvalid, w, "sync")
+		mustContain(t, "sync", r.stderr, approval, "commit "+changed[:12]+" changes it")
+		if got := l.git(w, "rev-parse", "refs/heads/writ"); got != good {
+			t.Errorf("writer %s moved to %s after its sync refused the forge", w, got)
+		}
+	}
 	r := l.expect(cli.ExitInvalid, l.writer, "approve", workDecision, "--words", "approve 0003", "--source", "chat:w")
-	mustContain(t, "the writer", r.stderr, "refusing to record onto a ledger that fails verification")
+	mustContain(t, "the writer", r.stderr, "could not be brought in step with the forge", approval, "changes it")
 	r = l.expect(cli.ExitInvalid, l.writer, "verify", "--signers", l.signers)
 	mustContain(t, "verify", r.out, approval, "changes it, and acts are only ever added")
 
-	l.restore(witness, l.writer, other)
+	// The second clone holds the change, as if it had taken it before sync
+	// refused it.
+	l.git(other, "update-ref", "refs/heads/writ", changed)
+	if got := l.restore(witness, l.writer, other); got != good {
+		t.Errorf("the restore found %s, and the writer's own tip %s is the good one", got, good)
+	}
 	l.gateCheck(cli.ExitOK, "restored", witness)
 	l.mustWrit(other, "approve", workDecision, "--words", "approve 0003", "--source", "chat:w")
 	l.mustWrit(l.writer, "release", notesDecision, "--words", "release 0001", "--source", "chat:r")

@@ -194,7 +194,9 @@ unpublished act commits on the new tip and pushes again, never forcing. If the f
 lacks acts this clone had already published (a rewind), it commits the union of
 both tips and says so; if the forge lost the ledger branch altogether, it
 pushes the ledger this clone holds and says so. Two files at one path with
-different bytes are refused, never merged. An act recorded but not pushed is
+different bytes are refused, never merged, and so is any forge commit, even one
+on top of this clone's tip, that changes or removes an act, pin or set-aside
+(exit 4, naming the path and the commit): the clone keeps its own tip. An act recorded but not pushed is
 reported (exit 5) until `writ sync` publishes it.
 
 Each act is stamped one second after every act on the ledger when that is
@@ -530,10 +532,15 @@ which case it is from the owner's writer clone, in this order:
    - exit 5, naming a path that "differs between this clone and the forge" or
      holds "different bytes": a path holds other bytes than it did. Restore
      the known-good tip, below.
+   - exit 4, "refusing the forge's ledger", naming a path and a commit that
+     "changes it" or "removes it": a commit on top of the ledger edits a
+     record. `sync` took nothing and this clone stays at its own tip, which is
+     the known-good tip. Restore it, below.
    - in step: go on.
 2. `writ -C <writer clone> verify --signers <signer list>`:
    - a commit that "changes" or "removes" a file: the same, and this clone
-     took the change from the forge. Restore the known-good tip.
+     holds the change, taken before `sync` refused such commits or outside
+     writ. Restore the known-good tip.
    - a problem naming a file, such as a key not on the signer list, a
      signature that does not match, or a file not in canonical form: a bad
      file on the tip. Set it aside with the recovery key (see "Setting aside").
@@ -553,9 +560,8 @@ branch protection lifted, so this is the forge administrator's job, with the
 owner's writer clone.
 
 1. Stop every writer: run no `writ` in any writer clone until step 5 is done.
-   A writer that syncs while the forge holds a change committed on top of its
-   tip takes the change as the forge moving forward and adopts it, and after
-   step 4 a clone that adopted it would push it back.
+   `sync` refuses a forge commit that changes or removes a record, but a clone
+   that already holds such a change would push it back after step 4.
 2. Find the known-good tip T: the newest tip in a writer clone's reflog that
    verifies. It must hold every file each gate's witness lists.
 
@@ -638,7 +644,7 @@ Seeding from a tip that lost files accepts that loss for good.
 | 1 | `status`: something granted was edited since its grant |
 | 2 | error: bad usage, or writ could not read what it needed, including a pinned binder that is missing, misnamed or breaks its contract, a `--witness` file that is missing, unreadable or malformed, a signer list whose retirement is unclear or whose record set is missing or malformed, and `init` with a retired key |
 | 3 | no ledger in this repository (never reported as an empty one) |
-| 4 | the ledger fails verification: a malformed act, pin or set-aside, a bad or unlisted signature, a set-aside that breaks its rules, a history that edits or removes an act, a rewind, a file the `--witness` lists that the tip lacks or holds other bytes at, words missing from their source or a report that does not match; a tool's act read without `--rules`; a record a retired key's record set names that the ledger lacks; under `--rules`, every pin left out; and for `verify`, any record the rules leave out or a retired key signed outside its record set; a write onto such a ledger, or a recovery set-aside that clears none of its problems; or `binder test` found a check the binder fails |
+| 4 | the ledger fails verification: a malformed act, pin or set-aside, a bad or unlisted signature, a set-aside that breaks its rules, a history that edits or removes an act, or a forge commit that does so, which `sync` will not take; a rewind, a file the `--witness` lists that the tip lacks or holds other bytes at, words missing from their source or a report that does not match; a tool's act read without `--rules`; a record a retired key's record set names that the ledger lacks; under `--rules`, every pin left out; and for `verify`, any record the rules leave out or a retired key signed outside its record set; a write onto such a ledger, or a recovery set-aside that clears none of its problems; or `binder test` found a check the binder fails |
 | 5 | a write refused: outside the writer clone, an entry the binder cannot bind, nothing in force to release, an act not published, an act the writer's own signer rules would leave out or signed by a key its signer list retires, an act or pin that would be stamped more than a day past the writer's clock, a binder init cannot open, a ledger on which init counts no pin (its signer list fails every pin, or its rules leave them all out), a tool's writer with no ledger to adopt, a set-aside of what its authority may not take out (another signer's act or a release by `set-aside`, a counted pin or set-aside by `recover`), a key that is not a recovery key, a set-aside that would add a problem |
 | 10 | `check`: no grant in force for an entry as it is |
 

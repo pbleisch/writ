@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"slices"
@@ -110,13 +111,24 @@ func (a *app) sync(args []string) error {
 	}
 	res, err := w.Sync()
 	if err != nil {
-		return exit(ExitRefused, "%v", err)
+		return exit(syncExit(err), "%v", err)
 	}
 	a.reportSync(res)
 	if !res.Pushed && res.Replayed == 0 && !res.United {
 		a.printf("the ledger is in step with the forge at %s\n", short(res.Tip))
 	}
 	return nil
+}
+
+// syncExit is the exit code of a sync that failed: a forge whose commits
+// change or remove a record is a ledger that fails verification, and anything
+// else is a write writ could not make.
+func syncExit(err error) int {
+	var edited *ledger.EditedError
+	if errors.As(err, &edited) {
+		return ExitInvalid
+	}
+	return ExitRefused
 }
 
 func (a *app) reportSync(res ledger.SyncResult) {
@@ -187,7 +199,7 @@ func (a *app) record(verb string, args []string) error {
 	// Read standing as the forge has it, and publish anything pending first.
 	pre, err := w.Sync()
 	if err != nil {
-		return exit(ExitRefused, "refusing to record: the ledger could not be brought in step with the forge: %v", err)
+		return exit(syncExit(err), "refusing to record: the ledger could not be brought in step with the forge: %v", err)
 	}
 	a.reportSync(pre)
 

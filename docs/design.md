@@ -866,10 +866,11 @@ the ledger recovery design.
 **Which case.** The owner's writer clone tells the cases apart, because it
 holds the last ledger it published and compares the forge's against it.
 `writ sync` says when the forge lost the branch or moved backwards, and
-repairs both. It refuses, by path, a file the forge holds with other bytes.
-When it is in step, `writ verify` in the same clone separates a bad file on
-the tip, a problem named by path, from a history that changes or removes a
-file. When the writer is whole and a gate still fails, the gate's own state
+repairs both. It refuses, by path, a file the forge holds with other bytes,
+and a forge commit it lacks that changes or removes a record, by path and
+commit, and keeps its own tip either way. When it is in step, `writ verify`
+in the same clone separates a bad file on the tip, a problem named by path,
+from a history that changes or removes a file. When the writer is whole and a gate still fails, the gate's own state
 is at fault, and its witness is seeded again. The gate's own output agrees:
 no ledger, a witnessed file the tip lacks, a problem naming a file, or a
 witnessed file that changed.
@@ -886,10 +887,12 @@ gate answers again from the acts it counted before.
 
 **Conflicting bytes at a path** are the one case appending cannot reach: a
 writer's sync refuses the forge's file, every write stops, and a witnessed
-gate refuses the tip. The forge's administrator lifts the branch protection
-and force-pushes the known-good tip T back, then restores the protection:
+gate refuses the tip. That holds whether the history was rewritten or the
+change was committed on top of the writer's tip. The forge's administrator
+lifts the branch protection and force-pushes the known-good tip T back, then
+restores the protection:
 
-1. Every writer stops, so none adopts the damage or pushes it back.
+1. Every writer stops, so none records while the branch is replaced.
 2. T is the newest tip in a writer clone's reflog that verifies and holds
    every file each gate witnessed.
 3. The damaged branch is kept as evidence, as a git bundle outside the forge.
@@ -899,14 +902,16 @@ and force-pushes the known-good tip T back, then restores the protection:
    and every writer syncs until it is in step.
 6. Anything bad that T itself holds is set aside with the recovery key.
 
-A writer takes a forge tip that descends from its own as the forge moving
-forward, without reading what the new commits do. So a file changed in a
-commit on top of the tip, rather than on a rewritten history, is adopted by
-the next sync of every writer clone, which then refuses to record because the
-ledger fails verification. T is then in the clone's reflog, which is why the
-procedure looks there and resets the clones that hold the changed file before
-any of them syncs again; one that synced first would push the change back as
-a fast-forward.
+Before a writer takes any commit from the forge, a fast-forward included,
+it reads each commit it lacks against that commit's parents. One that
+changes or removes a record (an act, a pin or a set-aside) is refused with
+exit 4, naming the path and the commit, and the clone stays at its own tip.
+So a file changed in a commit on top of the tip leaves every writer clone at
+T, its branch tip. A clone that holds the change anyway, because it took it
+before sync refused such commits or outside writ, is the one step 5 resets
+before it syncs again; it would otherwise push the change back as a
+fast-forward. A change to any other file on the branch, such as its
+README.md, is taken as before and left to verification.
 
 **Total loss**, the forge's branch and every writer clone gone, is rebuilt from
 any copy of the files, a gate's depth 1 fetch included: one new orphan commit
@@ -974,8 +979,9 @@ retirement:
 README documents, one test per case: a branch the forge lost and one it
 rewound, each repaired by the writer's sync; a bad file set aside with the
 recovery key; conflicting bytes at a path, on a rewritten history and
-committed on top of the tip (where a writer adopted them), each restored by
-force-pushing the known-good tip from the writer's reflog; a branch rebuilt
+committed on top of the tip (which every writer's sync refuses, naming the
+file and the commit, and keeps its own tip), each restored by force-pushing
+the known-good tip from the writer's reflog; a branch rebuilt
 from a depth 1 copy of its files; and a gate's witness seeded again from a
 writer clone's tip, after its old witness refuses a stale one.
 

@@ -60,7 +60,7 @@ func (a *app) setAsideOwn(args []string) error {
 	}
 	pre, err := w.Sync()
 	if err != nil {
-		return exit(ExitRefused, "refusing to set aside: the ledger could not be brought in step with the forge: %v", err)
+		return exit(syncExit(err), "refusing to set aside: the ledger could not be brought in step with the forge: %v", err)
 	}
 	a.reportSync(pre)
 	raw, err := ledger.Read(w.Repo, ledger.Ref{Name: w.Cfg.Branch, Tip: pre.Tip})
@@ -176,7 +176,7 @@ func (a *app) recoverSetAside(args []string) error {
 
 	pre, err := w.Sync()
 	if err != nil {
-		return exit(ExitRefused, "refusing to recover: the ledger could not be brought in step with the forge: %v", err)
+		return exit(syncExit(err), "refusing to recover: the ledger could not be brought in step with the forge: %v", err)
 	}
 	a.reportSync(pre)
 	raw, err := ledger.Read(w.Repo, ledger.Ref{Name: w.Cfg.Branch, Tip: pre.Tip})

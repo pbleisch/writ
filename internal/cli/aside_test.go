@@ -514,7 +514,13 @@ func TestASetAsideNeverSilencesTheFileWitness(t *testing.T) {
 
 	tampered := bytes.Replace(l.fileOf(approval), []byte("as written"), []byte("with any changes"), 1)
 	l.pushFile("tamper", approval, tampered)
-	r := l.recover(cli.ExitOK, approval, rescue)
+	// The writer's sync refuses the tampered commit; a clone that holds it
+	// anyway, as one that took it before sync refused such commits does,
+	// sets it aside.
+	r := l.expect(cli.ExitInvalid, l.writer, "sync")
+	mustContain(t, "sync", r.stderr, approval, "changes it")
+	l.git(l.writer, "update-ref", "refs/heads/writ", "refs/remotes/origin/writ")
+	r = l.recover(cli.ExitOK, approval, rescue)
 	mustContain(t, "recover of the tampered act", r.out, "it was a problem")
 	ci := l.ci("tampered-set-aside")
 	l.expect(cli.ExitNotGranted, ci, "check", deliverable, "--at", "main", "--signers", l.signers)

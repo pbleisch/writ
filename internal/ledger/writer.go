@@ -68,6 +68,24 @@ type ConflictError struct{ Why string }
 
 func (e *ConflictError) Error() string { return e.Why }
 
+// EditedError is a forge tip whose commits this clone lacks change or remove
+// a record: sync will not adopt it. Problems name each path and the commit
+// that does it.
+type EditedError struct {
+	Tip      string
+	Problems []Problem
+}
+
+func (e *EditedError) Error() string {
+	var b strings.Builder
+	fmt.Fprintf(&b, "refusing the forge's ledger: a commit this clone lacks changes or removes a record; this clone stays at %s", short(e.Tip))
+	for _, p := range e.Problems {
+		b.WriteString("\n  ")
+		b.WriteString(p.String())
+	}
+	return b.String()
+}
+
 // LoadConfig reads the writer configuration of the repository r is in. It
 // returns nil and no error when there is none.
 func LoadConfig(r gitx.Repo) (*Config, error) {
@@ -426,6 +444,11 @@ func (w *Writer) reconcile(before string, res *SyncResult) error {
 	if ok, err := w.Repo.IsAncestor(remote, local); err != nil || ok {
 		return err
 	}
+	// Every way on from here takes the forge's commits into this clone's
+	// branch, so none may change or remove a record.
+	if err := w.onlyAddsSince(local, remote); err != nil {
+		return err
+	}
 	if ok, err := w.Repo.IsAncestor(local, remote); err != nil {
 		return err
 	} else if ok {
@@ -460,6 +483,35 @@ func (w *Writer) reconcile(before string, res *SyncResult) error {
 	}
 	_, err = w.Repo.Run("update-ref", w.localRef(), next, local)
 	return err
+}
+
+// onlyAddsSince refuses the forge's tip when a commit it has and this clone
+// lacks changes or removes a record, against any of its parents. A change to
+// any other file is left to the reader's verification, as before.
+func (w *Writer) onlyAddsSince(local, remote string) error {
+	out, err := w.Repo.Run("rev-list", "--reverse", "--topo-order", "--parents", remote, "^"+local)
+	if err != nil {
+		return err
+	}
+	var problems []Problem
+	for line := range strings.SplitSeq(out, "\n") {
+		ids := strings.Fields(line)
+		for _, parent := range ids[min(1, len(ids)):] {
+			ps, err := onlyAdds(w.Repo, parent, ids[0])
+			if err != nil {
+				return err
+			}
+			for _, p := range ps {
+				if IsRecordPath(p.Path) {
+					problems = append(problems, p)
+				}
+			}
+		}
+	}
+	if len(problems) > 0 {
+		return &EditedError{Tip: local, Problems: problems}
+	}
+	return nil
 }
 
 func (w *Writer) revList(args ...string) ([]string, error) {
