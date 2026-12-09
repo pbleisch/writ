@@ -44,7 +44,7 @@ while editing the rest does not.
 
 ## Status
 
-Version 0.2.0, and on `main` what follows it. writ signs every record
+Version 0.3.0. writ signs every record
 itself, with post-quantum keys: ML-DSA-65 for writers and SLH-DSA-SHA2-128s
 for recovery keys (see "Keys" and [docs/cryptography.md](docs/cryptography.md)).
 The on-branch formats (act version 4, pin version 3, set-aside version 3 and
