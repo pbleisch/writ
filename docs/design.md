@@ -74,6 +74,31 @@ built in, `corpus@1` (below), and runs any other as an executable named
 `writ-binder-<name>` on `PATH`. A built-in is never looked up on `PATH`, so no
 executable can stand in for `corpus`.
 
+### Finding a binder, and what writ checks
+
+To open the binder a pin names, writ first looks for a built-in of that name.
+Only when there is none does it look up `writ-binder-<name>` on the `PATH` of
+the process running writ, taking the first match as Go's `exec.LookPath` finds
+it (a match through a relative `PATH` entry, such as `.`, is refused). There is
+no other search path, configuration or registry.
+
+writ then runs `describe` and refuses the binder unless it answers with exactly
+the pin's name and version. That is the whole check. writ does not record or
+compare the executable's path, its bytes, a hash or a signature, so the pin
+names a binder's rules, not a particular program. Any executable that is found
+first on `PATH` under that name and answers `describe` with that name and
+version is the binder, and its `list` and `bind` answers are what an entry's
+bytes are, as far as writ knows. The contract checks (ids, hash syntax, no
+partial answers) catch a malformed answer, not a wrong one.
+
+The binder runs as the user running writ, with that process's environment
+(less the git variables above) and no sandbox beyond the empty working
+directory and the timeout.
+
+So whoever can change the `PATH`, or write into any directory on it ahead of
+the real binder, on a writer's or reader's machine controls what binds there;
+see "Trust". The built-in `corpus@1` is not exposed this way.
+
 ### The protocol
 
 ```text
@@ -433,6 +458,25 @@ still contained: a value the ledger has held is never unreachable (kept
 decision 0054), kept by the reader rather than by a git setting. writ refuses
 to record outside the writer clone, which is a guard rail; the branch
 protection is the fence.
+
+A pinned external binder is trusted by name and version only (see "Finding
+a binder, and what writ checks"). A reader's verdict is only as good as the
+`writ-binder-<name>` its `PATH` finds first: a substitute that answers
+`describe` correctly can report any hash, so an entry edited after its grant
+could read as unchanged. The pin, the signer list and the branch protection do
+not stop this, because the binder is chosen on the reader's machine, not on
+the ledger. An agent that can change the writer's `PATH` or write to a
+directory on it can likewise make the writer's acts cover the wrong bytes. For
+a gate:
+
+- prefer the built-in `corpus@1`, which is never looked up on `PATH`;
+- otherwise run writ with a fixed `PATH` set by the gate's own configuration,
+  not inherited from the job or the repository under check;
+- install `writ-binder-<name>` in a directory only the gate's owner can write,
+  ahead of any directory others can, and build it from a source and version
+  the owner chose;
+- run `writ binder test` against it with the binder's golden vectors when it
+  is installed or upgraded.
 
 A recovery key, kept off the writer's machine, is the one key that can set
 aside a file the owner's key did not make or cannot vouch for; see "Setting
