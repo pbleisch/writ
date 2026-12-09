@@ -195,14 +195,30 @@ func TestSealingALedgerWrit020Made(t *testing.T) {
 		t.Errorf("writ 0.2.0 on a sealed ledger: want exit 4, got %s", r)
 	}
 
-	// B's other writer adopts the seal, and B records bound acts again.
-	r = b.mustWrit(b.root, "init", "--corpus", b.url, "--dir", b2, "--key", b.key, "--as", "trusted-agent", "--by", "Alex", "--signers", b.signers)
-	if !strings.Contains(r.out, "adopted the existing writ branch") || !strings.Contains(r.out, "ledger "+id[:12]) || strings.Contains(r.out, "sealed") {
-		t.Errorf("a second writer does not adopt the seal:\n%s", r)
+	// B's other writer, still on writ 0.2.0, records nothing on the sealed
+	// ledger. Upgraded, it records an act naming the ledger, with no new
+	// init; an init adopts the seal and seals nothing.
+	if r := runRelease(t, old, b2, "approve", workDecision, "--words", "approve 0003", "--source", "chat:w"); r.code != cli.ExitInvalid {
+		t.Errorf("a writer on writ 0.2.0 records on the sealed ledger: want exit 4, got %s", r)
 	}
 	b.mustWrit(b2, "approve", workDecision, "--words", "approve 0003", "--source", "chat:w")
 	b.git(gate, "fetch", "-q")
 	b.expect(cli.ExitOK, gate, "check", workDecision, "--at", "HEAD", "--signers", b.signers)
+	last := strings.Fields(b.git(b2, "log", "-1", "--format=%b", "refs/heads/writ"))[1]
+	named := false
+	for _, p := range strings.Fields(b.git(b2, "ls-tree", "-r", "--name-only", "refs/heads/writ")) {
+		if strings.HasSuffix(p, "/"+last+".json") {
+			rec, err := act.Parse(p, b.fileOf(p))
+			named = err == nil && rec.Act.Ledger == id
+		}
+	}
+	if !named {
+		t.Errorf("the upgraded writer's act %s does not name ledger %s", last, id)
+	}
+	r = b.mustWrit(b.root, "init", "--corpus", b.url, "--dir", b2, "--key", b.key, "--as", "trusted-agent", "--by", "Alex", "--signers", b.signers)
+	if !strings.Contains(r.out, "adopted the existing writ branch") || !strings.Contains(r.out, "ledger "+id[:12]) || strings.Contains(r.out, "sealed") {
+		t.Errorf("a second writer does not adopt the seal:\n%s", r)
+	}
 
 	// The recovery key sets the copied act aside, and verify passes again.
 	rescue := b.withRecoveryKey()
