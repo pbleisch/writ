@@ -232,16 +232,22 @@ func (r *Rules) Admit(a act.Act) string {
 // counts from a principal on the pin line, or without one, from a principal
 // the rules name and do not declare a tool. A tool vouches for content; it
 // never chooses how content is hashed.
-func (r *Rules) AdmitPin(p act.Pin) string {
+func (r *Rules) AdmitPin(p act.Pin) string { return r.AdmitPinner(p.RecordedBy) }
+
+// AdmitPinner says why the rules do not count a pin or a ledger record from
+// principal, or "" when they do. Each says something about the whole ledger,
+// how its entries are hashed or which ledger it is, so the same principals
+// may make both.
+func (r *Rules) AdmitPinner(principal string) string {
 	switch {
-	case r.pinLine && !slices.Contains(r.pinners, p.RecordedBy):
-		return fmt.Sprintf("the signer rules do not let %s pin a binder", p.RecordedBy)
+	case r.pinLine && !slices.Contains(r.pinners, principal):
+		return fmt.Sprintf("the signer rules do not let %s pin a binder", principal)
 	case r.pinLine:
 		return ""
-	case !r.Names(p.RecordedBy):
-		return fmt.Sprintf("the signer rules give %s no kind to sign", p.RecordedBy)
-	case r.IsTool(p.RecordedBy):
-		return fmt.Sprintf("%s is a tool, and a tool does not pin a binder", p.RecordedBy)
+	case !r.Names(principal):
+		return fmt.Sprintf("the signer rules give %s no kind to sign", principal)
+	case r.IsTool(principal):
+		return fmt.Sprintf("%s is a tool, and a tool does not pin a binder", principal)
 	}
 	return ""
 }

@@ -24,7 +24,7 @@ const (
 // principal.
 func (l *lab) ratification(entry, commit, at, principal string) act.Act {
 	l.t.Helper()
-	return act.Act{V: act.Version, Kind: act.Grant, Verb: act.Ratify, Entry: entry,
+	return act.Act{V: act.Version, Ledger: l.ledgerID(), Kind: act.Grant, Verb: act.Ratify, Entry: entry,
 		Hash: strings.TrimSpace(l.mustWrit(l.writer, "hash", entry).out), Binder: "corpus@1",
 		AtCommit: commit, At: at, By: "Alex", RecordedBy: principal,
 		Words: "ratify it", Source: "chat:" + strings.ReplaceAll(at, ":", "-")}

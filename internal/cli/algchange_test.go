@@ -200,12 +200,12 @@ func runRunbook(t *testing.T, c algChange) {
 		if c.recovery {
 			// A recovery set-aside of the approval, signed with the old
 			// recovery key.
-			a := act.Aside{V: act.AsideVersion, Authority: act.Recovery, Target: approval,
+			a := act.Aside{V: act.AsideVersion, Ledger: l.ledgerID(), Authority: act.Recovery, Target: approval,
 				TargetSHA256: act.FileSHA256(l.fileOf(approval)), At: dated, By: "Alex",
 				RecordedBy: recoverer, Words: recoverWord, Source: incident}
 			bad = l.pushAside("thief", a, oldKey).Aside.Path()
 		} else {
-			theft := release(deliverable, commit, dated)
+			theft := l.release(deliverable, commit, dated)
 			l.pushAct(l.reader("thief"), theft, oldKey, act.Sig{})
 			bad = theft.Path()
 		}

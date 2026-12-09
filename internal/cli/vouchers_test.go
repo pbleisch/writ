@@ -140,7 +140,7 @@ func TestAForgedScannerActFails(t *testing.T) {
 	l := newVoucherLab(t)
 	l.approve(deliverable, words)
 	hash := strings.TrimSpace(l.mustWrit(l.author, "hash", l.scan, "--at", l.scanned).out)
-	forged := act.Act{V: act.Version, Kind: act.Grant, Verb: act.Ratify, Entry: l.scan, Hash: hash, Binder: "corpus@1",
+	forged := act.Act{V: act.Version, Ledger: l.ledgerID(), Kind: act.Grant, Verb: act.Ratify, Entry: l.scan, Hash: hash, Binder: "corpus@1",
 		AtCommit: l.scanned, At: "2026-12-07T09:00:00Z", RecordedBy: "scanner",
 		Tool: scanTool, Result: scanResult, Report: "sha256:" + strings.Repeat("0", 64), Source: "ci:nothing"}
 
@@ -453,7 +453,7 @@ func TestAReleaseIsStampedAfterActsTheWritersRulesLeaveOut(t *testing.T) {
 	l.mustWrit(l.writer, "ratify", l.scan, "--words", "the scan is clean", "--source", "chat:scan", "--at", l.scanned)
 	hash := strings.TrimSpace(l.mustWrit(l.author, "hash", l.scan, "--at", l.scanned).out)
 	ahead := time.Now().UTC().Add(time.Hour).Truncate(time.Second).Format(act.TimeFormat)
-	l.pushAct(l.reader("ci"), act.Act{V: act.Version, Kind: act.Grant, Verb: act.Ratify, Entry: l.scan, Hash: hash,
+	l.pushAct(l.reader("ci"), act.Act{V: act.Version, Ledger: l.ledgerID(), Kind: act.Grant, Verb: act.Ratify, Entry: l.scan, Hash: hash,
 		Binder: "corpus@1", AtCommit: l.scanned, At: ahead, RecordedBy: "scanner",
 		Tool: scanTool, Result: scanResult, Report: ledger.Digest([]byte("report")), Source: "ci:scans/x.json"}, l.scanKey, act.Sig{})
 

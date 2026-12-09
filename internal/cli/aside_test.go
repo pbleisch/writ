@@ -181,7 +181,7 @@ func TestTheOwnersKeyCannotSignARecoveryRecord(t *testing.T) {
 
 	data := l.fileOf(forged.Path())
 	for i, as := range []string{"trusted-agent", recoverer} {
-		a := act.Aside{V: act.AsideVersion, Authority: act.Recovery, Target: forged.Path(), TargetSHA256: act.FileSHA256(data),
+		a := act.Aside{V: act.AsideVersion, Ledger: l.ledgerID(), Authority: act.Recovery, Target: forged.Path(), TargetSHA256: act.FileSHA256(data),
 			At: "2026-12-08T09:00:0" + string(rune('0'+i)) + "Z", By: "Alex", RecordedBy: as, Words: recoverWord, Source: incident}
 		rec := l.pushAside("owner-recovers-"+as, a, l.key)
 		gate := l.reader("gate-" + as)
@@ -216,7 +216,7 @@ func TestASetAsideNamingOtherBytesIsAProblem(t *testing.T) {
 	l.approve(deliverable, words)
 	forged := l.forgeAct(commit)
 
-	a := act.Aside{V: act.AsideVersion, Authority: act.Recovery, Target: forged.Path(), TargetSHA256: act.FileSHA256([]byte("other bytes")),
+	a := act.Aside{V: act.AsideVersion, Ledger: l.ledgerID(), Authority: act.Recovery, Target: forged.Path(), TargetSHA256: act.FileSHA256([]byte("other bytes")),
 		At: "2026-12-08T09:00:00Z", By: "Alex", RecordedBy: recoverer, Words: recoverWord, Source: incident}
 	wrong := l.pushAside("wrong-bytes", a, rescue)
 	gate := l.reader("gate")
@@ -402,7 +402,7 @@ func (l *lab) pathOf(id string) string {
 // OpenSSH line for the principal, so the ledger is what it refuses. A gate
 // left on v0.1.0 after its ledger moves to 0.2 stops rather than counting.
 func TestWritV010GivesNoResultOnA02Ledger(t *testing.T) {
-	old := buildV010(t)
+	old := buildRelease(t, "v0.1.0")
 	l := newLab(t)
 	rescue := l.withRecoveryKey()
 	commit := l.git(l.author, "rev-parse", "HEAD")
@@ -422,17 +422,19 @@ func TestWritV010GivesNoResultOnA02Ledger(t *testing.T) {
 	noResult := func(gate, why string) {
 		t.Helper()
 		for _, args := range readers {
-			r := runV010(t, old, gate, args...)
+			r := runRelease(t, old, gate, args...)
 			if r.code != cli.ExitInvalid {
 				t.Errorf("v0.1.0 writ %s: want exit 4, got %s", strings.Join(args, " "), r)
 			}
 			mustContain(t, "v0.1.0 writ "+strings.Join(args, " "), r.out+r.stderr, why)
 		}
 	}
-	// Acts and a pin: each is refused for its envelope.
+	// The ledger record is a file v0.1.0 does not know, and acts and a pin
+	// are each refused for their envelope.
 	gate := l.reader("gate")
 	l.expect(cli.ExitOK, gate, "check", notesDecision, "--at", commit, "--signers", l.signers)
-	noResult(gate, "sig is not a string")
+	noResult(gate, "ledger.json: is not part of a writ ledger")
+	mustContain(t, "v0.1.0 writ status", runRelease(t, old, gate, "status", "--signers", oldList).out, "sig is not a string")
 
 	// Set-asides too, which v0.1.0 knew nothing of.
 	grant := strings.Fields(l.git(l.writer, "log", "-1", "--format=%b", "refs/heads/writ~1"))[1] // act <id>
@@ -445,8 +447,8 @@ func TestWritV010GivesNoResultOnA02Ledger(t *testing.T) {
 	noResult(gate, "is not part of a writ ledger")
 }
 
-// runV010 runs the writ binary old in dir.
-func runV010(t *testing.T, old, dir string, args ...string) result {
+// runRelease runs the writ binary old, built by buildRelease, in dir.
+func runRelease(t *testing.T, old, dir string, args ...string) result {
 	t.Helper()
 	cmd := exec.Command(old, append([]string{"-C", dir}, args...)...)
 	var out, errb bytes.Buffer
@@ -472,9 +474,10 @@ func openSSHEd25519Line() string {
 	return "ssh-ed25519 " + base64.StdEncoding.EncodeToString(blob)
 }
 
-// buildV010 builds writ v0.1.0 from this repository's history, or skips when
-// the history is not here (a shallow clone without tags).
-func buildV010(t *testing.T) string {
+// buildRelease builds the writ of a release tag from this repository's
+// history, or skips when the history is not here (a shallow clone without
+// tags).
+func buildRelease(t *testing.T, tag string) string {
 	t.Helper()
 	needTools(t)
 	if _, err := exec.LookPath("go"); err != nil {
@@ -484,11 +487,11 @@ func buildV010(t *testing.T) string {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := exec.Command("git", "-C", repo, "rev-parse", "--verify", "--quiet", "v0.1.0^{commit}").Run(); err != nil {
-		t.Skip("tag v0.1.0 is not in this clone; fetch the full history to run this check")
+	if err := exec.Command("git", "-C", repo, "rev-parse", "--verify", "--quiet", tag+"^{commit}").Run(); err != nil {
+		t.Skipf("tag %s is not in this clone; fetch the full history to run this check", tag)
 	}
 	src := t.TempDir()
-	archive := exec.Command("git", "-C", repo, "archive", "--format=tar", "v0.1.0")
+	archive := exec.Command("git", "-C", repo, "archive", "--format=tar", tag)
 	tar := exec.Command("tar", "-x", "-C", src)
 	pipe, err := archive.StdoutPipe()
 	if err != nil {
@@ -499,17 +502,17 @@ func buildV010(t *testing.T) string {
 		t.Fatal(err)
 	}
 	if err := archive.Run(); err != nil {
-		t.Fatalf("git archive v0.1.0: %v", err)
+		t.Fatalf("git archive %s: %v", tag, err)
 	}
 	if err := tar.Wait(); err != nil {
 		t.Fatalf("tar: %v", err)
 	}
-	bin := filepath.Join(t.TempDir(), "writ-v0.1.0")
+	bin := filepath.Join(t.TempDir(), "writ-"+tag)
 	build := exec.Command("go", "build", "-o", bin, "./cmd/writ")
 	build.Dir = src
 	build.Env = append(os.Environ(), "CGO_ENABLED=0")
 	if out, err := build.CombinedOutput(); err != nil {
-		t.Fatalf("go build v0.1.0: %v\n%s", err, out)
+		t.Fatalf("go build %s: %v\n%s", tag, err, out)
 	}
 	return bin
 }

@@ -157,7 +157,7 @@ func TestAWitnessIsSeededOnlyWhenAsked(t *testing.T) {
 
 	// A ledger that fails verification seeds nothing.
 	worker := l.reader("worker")
-	forged := act.Act{V: act.Version, Kind: act.Grant, Verb: act.Ratify, Entry: "decision:0001-notes-live-in-a-corpus",
+	forged := act.Act{V: act.Version, Ledger: l.ledgerID(), Kind: act.Grant, Verb: act.Ratify, Entry: "decision:0001-notes-live-in-a-corpus",
 		Hash: l.mustWrit(l.writer, "hash", "decision:0001-notes-live-in-a-corpus").out[:71], Binder: "corpus@1",
 		AtCommit: approved, At: "2026-12-06T09:00:00Z", By: "Alex", RecordedBy: "trusted-agent",
 		Words: "ratify 0001", Source: "chat:nothing"}

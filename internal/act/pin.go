@@ -13,10 +13,16 @@ import (
 	"github.com/pbleisch/writ/internal/ids"
 )
 
-// PinVersion is the pin record format version. Version 2 is signed in writ's
-// own envelope (see [Sig]); version 1, signed with an SSH signature, is not
-// read.
-const PinVersion = 2
+// PinVersion is the pin record format version this writ writes. Version 3
+// names the ledger it was recorded on, as an act does; version 2, which writ
+// 0.2.0 wrote, names none and counts only where the ledger's record seals it.
+// Both are signed in writ's own envelope (see [Sig]); version 1, signed with
+// an SSH signature, is not read.
+const PinVersion = 3
+
+// PinUnboundVersion is the pin version from before records named their
+// ledger.
+const PinUnboundVersion = 2
 
 // Pin names the binder a ledger's readers must use: which executable answers
 // "what is this entry's binding hash at this commit". It lives on the ledger
@@ -31,6 +37,9 @@ const PinVersion = 2
 // act's.
 type Pin struct {
 	V int
+	// Ledger is the id of the ledger the pin was recorded on; a pin of
+	// PinUnboundVersion has none.
+	Ledger string
 	// Binder is "name@version".
 	Binder string
 	// At is when it was pinned, in TimeFormat.
@@ -45,13 +54,21 @@ type PinRecord struct {
 	Sig Sig
 }
 
+// Bound reports a pin that names its ledger.
+func (p Pin) Bound() bool { return p.V >= PinVersion }
+
 func (p Pin) fields() []field {
-	return []field{
+	out := []field{
 		{key: "at", str: p.At},
 		{key: "binder", str: p.Binder},
-		{key: "recorded_by", str: p.RecordedBy},
-		{key: "v", num: p.V, isN: true},
 	}
+	if p.Bound() {
+		out = append(out, field{key: "ledger", str: p.Ledger})
+	}
+	return append(out,
+		field{key: "recorded_by", str: p.RecordedBy},
+		field{key: "v", num: p.V, isN: true},
+	)
 }
 
 // Canonical is the bytes that are signed and hashed into the id.
@@ -87,8 +104,8 @@ func (p Pin) Time() time.Time {
 
 // Validate reports the first way a pin is not well formed.
 func (p Pin) Validate() error {
-	if p.V != PinVersion {
-		return fmt.Errorf("v is %d, and this writ reads pin version %d", p.V, PinVersion)
+	if err := validBinding("pin", p.V, PinVersion, PinUnboundVersion, p.Ledger); err != nil {
+		return err
 	}
 	if _, err := ids.ParseBinder(p.Binder); err != nil {
 		return err
@@ -123,20 +140,28 @@ func ParsePin(path string, data []byte) (PinRecord, error) {
 	if err := strictDecode(top["pin"], &raw); err != nil {
 		return PinRecord{}, fmt.Errorf("pin is not a JSON object: %w", err)
 	}
-	if err := exactKeys("the pin", raw, []string{"at", "binder", "recorded_by", "v"}); err != nil {
+	var p Pin
+	if vRaw, ok := raw["v"]; ok {
+		n, err := strconv.Atoi(string(vRaw))
+		if err != nil {
+			return PinRecord{}, fmt.Errorf("v is not an integer")
+		}
+		p.V = n
+	}
+	strs := map[string]*string{"at": &p.At, "binder": &p.Binder, "recorded_by": &p.RecordedBy}
+	want := []string{"at", "binder", "recorded_by", "v"}
+	if p.Bound() {
+		strs["ledger"] = &p.Ledger
+		want = append(want, "ledger")
+	}
+	if err := exactKeys("the pin", raw, want); err != nil {
 		return PinRecord{}, err
 	}
-	var p Pin
-	for k, ptr := range map[string]*string{"at": &p.At, "binder": &p.Binder, "recorded_by": &p.RecordedBy} {
+	for k, ptr := range strs {
 		if err := json.Unmarshal(raw[k], ptr); err != nil {
 			return PinRecord{}, fmt.Errorf("%s is not a string", k)
 		}
 	}
-	n, err := strconv.Atoi(string(raw["v"]))
-	if err != nil {
-		return PinRecord{}, fmt.Errorf("v is not an integer")
-	}
-	p.V = n
 	if err := p.Validate(); err != nil {
 		return PinRecord{}, err
 	}

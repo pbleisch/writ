@@ -13,12 +13,15 @@ import (
 )
 
 // asideWorld is a ledger read into memory, with the keys to sign onto it: the
-// owner's agent, a scanner, the recovery key and a worker nobody lists.
+// owner's agent, a scanner, the recovery key and a worker nobody lists. The
+// owner's agent made the ledger, so its key signs the ledger record, whose id
+// every record put on the world names.
 type asideWorld struct {
 	t                              *testing.T
 	owner, scanner, rescue, worker string
 	signers                        *signers.Signers
 	l                              *Ledger
+	id                             string
 }
 
 func newAsideWorld(t *testing.T) *asideWorld {
@@ -53,6 +56,10 @@ func newAsideWorld(t *testing.T) *asideWorld {
 		t.Fatal(err)
 	}
 	w.signers = s
+	self := act.Ledger{V: act.LedgerVersion, ID: act.NewLedgerID(), At: "2026-12-06T00:00:00Z", RecordedBy: "trusted-agent"}
+	rec := act.LedgerRecord{Ledger: self, Sig: w.sign(w.owner, act.Namespace, self.Canonical())}
+	w.l.LedgerRecord, w.id = &rec, self.ID
+	w.l.targets[act.LedgerPath] = rec.File()
 	return w
 }
 
@@ -88,7 +95,7 @@ func (w *asideWorld) sign(key, namespace string, data []byte) act.Sig {
 // grant puts an act on the ledger, signed by key, and returns its path.
 func (w *asideWorld) act(entry, verb, principal, key string) string {
 	w.t.Helper()
-	a := act.Act{V: act.Version, Verb: verb, Kind: act.KindOf(verb), Entry: entry, AtCommit: strings.Repeat("5c", 20),
+	a := act.Act{V: act.Version, Ledger: w.id, Verb: verb, Kind: act.KindOf(verb), Entry: entry, AtCommit: strings.Repeat("5c", 20),
 		At: "2026-12-06T00:35:5" + string(rune('0'+len(w.l.Records))) + "Z", By: "Alex", RecordedBy: principal,
 		Words: "yes", Source: "chat:" + entry}
 	if a.Kind == act.Grant {
@@ -107,7 +114,7 @@ func (w *asideWorld) aside(authority, target, principal, key, sum string) string
 	if sum == "" {
 		sum = act.FileSHA256(w.l.targets[target])
 	}
-	a := act.Aside{V: act.AsideVersion, Authority: authority, Target: target, TargetSHA256: sum,
+	a := act.Aside{V: act.AsideVersion, Ledger: w.id, Authority: authority, Target: target, TargetSHA256: sum,
 		At: "2026-12-08T09:00:00Z", By: "Alex", RecordedBy: principal, Words: "set it aside, " + filepath.Base(key), Source: "incident:1"}
 	rec := act.AsideRecord{Aside: a, Sig: w.sign(key, a.Namespace(), a.Canonical())}
 	w.l.Asides = append(w.l.Asides, rec)
@@ -207,7 +214,7 @@ func TestWhoMaySetAsideWhat(t *testing.T) {
 func TestRecoveryNeverTakesOutAPinOrACountedSetAside(t *testing.T) {
 	w := newAsideWorld(t)
 	trust := Trust{Signers: w.signers}
-	p := act.Pin{V: act.PinVersion, Binder: "corpus@1", At: "2026-12-06T00:00:00Z", RecordedBy: "trusted-agent"}
+	p := act.Pin{V: act.PinVersion, Ledger: w.id, Binder: "corpus@1", At: "2026-12-06T00:00:00Z", RecordedBy: "trusted-agent"}
 	pin := act.PinRecord{Pin: p, Sig: w.sign(w.owner, act.Namespace, p.Canonical())}
 	w.l.Pins = append(w.l.Pins, pin)
 	w.l.targets[p.Path()] = pin.File()

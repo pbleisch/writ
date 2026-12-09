@@ -1,6 +1,7 @@
 // Package ledger reads and writes the act ledger: an orphan branch (named writ
-// by default) in the corpus's own repository, holding one signed file per act
-// and the signed pin that names the binder readers use.
+// by default) in the corpus's own repository, holding one signed file per act,
+// the signed pin that names the binder readers use, and the signed ledger
+// record that names the ledger itself, which every record on it names in turn.
 //
 // Readers need no key and no configuration: they read the branch a plain clone
 // or fetch brings. Each signer records acts from the writer clone `writ init`
@@ -27,7 +28,7 @@ import (
 // starting with a dot, so ".writ" is not possible.
 const DefaultBranch = "writ"
 
-// ReadmePath is the one file on the branch that is not an act. It says what
+// ReadmePath is the one file on the branch that is not a record. It says what
 // the branch is to a person browsing the forge.
 const ReadmePath = "README.md"
 
@@ -111,10 +112,14 @@ func (p Problem) String() string {
 	return p.Path + ": " + p.Detail
 }
 
-// Ledger is every act, pin and set-aside on a ledger tip.
+// Ledger is every act, pin and set-aside on a ledger tip, and its ledger
+// record.
 type Ledger struct {
-	Ref     Ref
-	Records []act.Record
+	Ref Ref
+	// LedgerRecord is the ledger's record, as read: nil when the tip holds
+	// none, or one that does not parse.
+	LedgerRecord *act.LedgerRecord
+	Records      []act.Record
 	// Pins are the binder pins, oldest first. The last one is in force.
 	Pins []act.PinRecord
 	// Asides are the set-asides: after Admit, those the reader counts,
@@ -125,10 +130,10 @@ type Ledger struct {
 	// rules. They are left out of every answer rather than guessed at, and
 	// the ledger fails verification.
 	Problems []Problem
-	// LeftOut are well-formed, intact records the reader's signer rules do
-	// not count: by a signer the gate does not trust, or by one acting
-	// outside its rules. They change no standing and fail nothing, except
-	// verify, which leaves nothing out.
+	// LeftOut are well-formed, intact records the reader does not count: by
+	// a signer the gate does not trust, by one acting outside its rules, or
+	// recorded on another ledger. They change no standing and fail nothing,
+	// except verify, which leaves nothing out.
 	LeftOut []LeftOut
 	// Files are every file at the tip, as a file witness sees them.
 	Files []gitx.TreeFile
@@ -140,6 +145,18 @@ type Ledger struct {
 	// targets holds the bytes of every file a set-aside names that is on the
 	// tip, by path.
 	targets map[string][]byte
+	// self is the ledger the reader counts its ledger record for, once Admit
+	// has: the ledger every record must belong to.
+	self *act.Ledger
+}
+
+// ID is the id of this ledger, as its counted ledger record names it, or ""
+// before Admit or when the reader counts no ledger record.
+func (l *Ledger) ID() string {
+	if l.self == nil {
+		return ""
+	}
+	return l.self.ID
 }
 
 // SetAside is a file a counted set-aside takes out of every answer.
@@ -208,17 +225,20 @@ func (l *Ledger) WithAside(rec act.AsideRecord, target []byte) *Ledger {
 	return c
 }
 
-// LeftOut is an act or a pin the signer rules do not count, and why.
+// LeftOut is a record the reader does not count, and why.
 type LeftOut struct {
 	Path string
 	// Entry is the entry the act names, "" for a pin.
 	Entry  string
 	Detail string
+	// Foreign is set on a record from another ledger, which no signer list
+	// or rules could make count here.
+	Foreign bool
 }
 
 func (o LeftOut) String() string { return o.Path + ": " + o.Detail }
 
-// LeftOutOn are the acts on one entry the signer rules leave out.
+// LeftOutOn are the acts on one entry the reader leaves out.
 func (l *Ledger) LeftOutOn(entry string) []LeftOut {
 	var out []LeftOut
 	for _, o := range l.LeftOut {
@@ -258,10 +278,14 @@ func Read(r gitx.Repo, ref Ref) (*Ledger, error) {
 	var blobIDs []string
 	var acts, pins, asides []gitx.TreeFile
 	byPath := map[string]gitx.TreeFile{}
+	var ledgerFile *gitx.TreeFile
 	for _, f := range files {
 		byPath[f.Path] = f
 		switch {
 		case f.Path == ReadmePath && f.Mode == "100644":
+		case f.Path == act.LedgerPath && f.Mode == "100644":
+			ledgerFile = &f
+			blobIDs = append(blobIDs, f.Blob)
 		case actPath.MatchString(f.Path) && f.Mode == "100644":
 			acts = append(acts, f)
 			blobIDs = append(blobIDs, f.Blob)
@@ -321,6 +345,14 @@ func Read(r gitx.Repo, ref Ref) (*Ledger, error) {
 			continue
 		}
 		l.Pins = append(l.Pins, rec)
+	}
+	if ledgerFile != nil {
+		rec, err := act.ParseLedger(ledgerFile.Path, blobs[ledgerFile.Blob])
+		if err != nil {
+			l.Problems = append(l.Problems, Problem{Path: ledgerFile.Path, Detail: err.Error()})
+		} else {
+			l.LedgerRecord = &rec
+		}
 	}
 	Order(l.Records)
 	OrderPins(l.Pins)
@@ -408,6 +440,21 @@ func (t Trust) Pin(p act.PinRecord) (string, error) {
 	return "", nil
 }
 
+// LedgerRecord says whether a reader with this trust counts a ledger record,
+// as Pin does. It decides which ledger this is, as a pin decides how its
+// entries are hashed, so under rules it counts from those who may pin.
+func (t Trust) LedgerRecord(r act.LedgerRecord) (string, error) {
+	l := r.Ledger
+	why, err := t.verify(act.LedgerPath, r.Sig, l.RecordedBy, l.Canonical(), act.Namespace)
+	if err != nil || why != "" {
+		return why, err
+	}
+	if t.Rules != nil {
+		return t.Rules.AdmitPinner(l.RecordedBy), nil
+	}
+	return "", nil
+}
+
 // Aside says whether a reader with this trust counts a set-aside's
 // signature and signer, as Act does; whether its target is one it may set
 // aside is Admit's question. A recovery set-aside must be signed under
@@ -479,32 +526,41 @@ func (t Trust) verify(path string, s act.Sig, principal string, canonical []byte
 func (l *Ledger) Admit(t Trust) {
 	ad := admission{l: l, trust: t, acts: map[string]act.Record{}, pins: map[string]bool{},
 		asides: map[string]act.AsideRecord{}, verdicts: map[string]*asideVerdict{}}
+	selfProblems := l.admitLedgerRecord(t)
 
 	kept := l.Records[:0]
 	for _, rec := range l.Records {
 		why, err := t.Act(rec)
+		path := rec.Act.Path()
+		foreign := l.foreign(path, rec.Act.Bound(), rec.Act.Ledger)
 		switch {
 		case err != nil:
-			l.Problems = append(l.Problems, Problem{Path: rec.Act.Path(), Detail: err.Error()})
+			l.Problems = append(l.Problems, Problem{Path: path, Detail: err.Error()})
+		case foreign != "":
+			l.LeftOut = append(l.LeftOut, LeftOut{Path: path, Entry: rec.Act.Entry, Detail: foreign, Foreign: true})
 		case why != "":
-			l.LeftOut = append(l.LeftOut, LeftOut{Path: rec.Act.Path(), Entry: rec.Act.Entry, Detail: why})
+			l.LeftOut = append(l.LeftOut, LeftOut{Path: path, Entry: rec.Act.Entry, Detail: why})
 		default:
 			kept = append(kept, rec)
-			ad.acts[rec.Act.Path()] = rec
+			ad.acts[path] = rec
 		}
 	}
 	l.Records = kept
 	pins := l.Pins[:0]
 	for _, p := range l.Pins {
 		why, err := t.Pin(p)
+		path := p.Pin.Path()
+		foreign := l.foreign(path, p.Pin.Bound(), p.Pin.Ledger)
 		switch {
 		case err != nil:
-			l.Problems = append(l.Problems, Problem{Path: p.Pin.Path(), Detail: err.Error()})
+			l.Problems = append(l.Problems, Problem{Path: path, Detail: err.Error()})
+		case foreign != "":
+			l.LeftOut = append(l.LeftOut, LeftOut{Path: path, Detail: foreign, Foreign: true})
 		case why != "":
-			l.LeftOut = append(l.LeftOut, LeftOut{Path: p.Pin.Path(), Detail: why})
+			l.LeftOut = append(l.LeftOut, LeftOut{Path: path, Detail: why})
 		default:
 			pins = append(pins, p)
-			ad.pins[p.Pin.Path()] = true
+			ad.pins[path] = true
 		}
 	}
 	l.Pins = pins
@@ -519,7 +575,7 @@ func (l *Ledger) Admit(t Trust) {
 		case v.problem != "":
 			l.Problems = append(l.Problems, Problem{Path: a.Aside.Path(), Detail: v.problem})
 		case v.leftOut != "":
-			l.LeftOut = append(l.LeftOut, LeftOut{Path: a.Aside.Path(), Detail: v.leftOut})
+			l.LeftOut = append(l.LeftOut, LeftOut{Path: a.Aside.Path(), Detail: v.leftOut, Foreign: v.foreign})
 		default:
 			counted = append(counted, a)
 		}
@@ -528,16 +584,83 @@ func (l *Ledger) Admit(t Trust) {
 	l.Asides = counted
 	l.setAside()
 	// After setAside, so no set-aside can clear them: they are the gate's
-	// configuration disagreeing with the ledger.
+	// configuration, or the ledger record, disagreeing with the ledger.
 	l.Problems = append(l.Problems, l.missingRetired(t)...)
+	l.Problems = append(l.Problems, l.missingSealed()...)
 
 	// A ledger with no pin reads as corpus@1 because it was made before pins.
 	// One whose every pin is left out is not that ledger: its binder is
-	// unknown to this reader, never guessed.
-	leftOutPins := slices.ContainsFunc(l.LeftOut, func(o LeftOut) bool { return pinPath.MatchString(o.Path) })
+	// unknown to this reader, never guessed. A pin from another ledger was
+	// never this ledger's.
+	leftOutPins := slices.ContainsFunc(l.LeftOut, func(o LeftOut) bool { return !o.Foreign && pinPath.MatchString(o.Path) })
 	if len(l.Pins) == 0 && leftOutPins {
 		l.Problems = append(l.Problems, Problem{Detail: "the signer rules leave out every pin on the ledger, so the binder it pins is unknown here; name who may pin on a pin line"})
 	}
+	l.Problems = append(l.Problems, selfProblems...)
+}
+
+// noLedgerRecord is why a ledger with no ledger record fails verification.
+const noLedgerRecord = "the ledger has no ledger record, so a record copied from another ledger could not be told " +
+	"from its own; writ 0.2.0 made this ledger, and a person's writer seals it by running writ init again"
+
+// admitLedgerRecord decides which ledger this is: the one its ledger record
+// names, when the reader counts the record. Without one counted, no record
+// can be told to belong here, and the ledger fails verification: it returns
+// the problem that says why, for Admit to add after the records' own.
+func (l *Ledger) admitLedgerRecord(t Trust) []Problem {
+	l.self = nil
+	r := l.LedgerRecord
+	if r == nil {
+		if slices.ContainsFunc(l.Files, func(f gitx.TreeFile) bool { return f.Path == act.LedgerPath }) {
+			return nil // the file is there, and is already a problem
+		}
+		return []Problem{{Path: act.LedgerPath, Detail: noLedgerRecord}}
+	}
+	why, err := t.LedgerRecord(*r)
+	switch {
+	case err != nil:
+		return []Problem{{Path: act.LedgerPath, Detail: err.Error()}}
+	case why != "":
+		return []Problem{{Path: act.LedgerPath, Detail: "this reader leaves the ledger record out, so which ledger this is is unknown here: " + why}}
+	}
+	l.self = &r.Ledger
+	return nil
+}
+
+// foreign says why a record does not belong to this ledger, or "" when it
+// does. A record of this writ's version names the ledger it was recorded on.
+// One writ 0.2.0 made names none, and belongs only if the ledger record seals
+// it: it was on the ledger when the ledger was sealed. Without a counted
+// ledger record nothing can be told, and the problem that says so stops
+// every answer.
+func (l *Ledger) foreign(path string, bound bool, ledger string) string {
+	switch {
+	case l.self == nil, bound && ledger == l.self.ID, !bound && l.self.Seals(path):
+		return ""
+	case bound:
+		return fmt.Sprintf("recorded on ledger %s, and this is ledger %s: a record from another ledger counts for nothing here", short(ledger), short(l.self.ID))
+	}
+	return fmt.Sprintf("names no ledger, and ledger %s's record does not seal it: it was not on this ledger when the ledger was sealed, "+
+		"so it counts for nothing here", short(l.self.ID))
+}
+
+// missingSealed are the records the ledger record seals that are not on the
+// tip. They were on it when it was sealed, so one missing was removed since.
+func (l *Ledger) missingSealed() []Problem {
+	if l.self == nil {
+		return nil
+	}
+	onTip := map[string]bool{}
+	for _, f := range l.Files {
+		onTip[f.Path] = true
+	}
+	var out []Problem
+	for _, p := range l.self.Sealed {
+		if !onTip[p] {
+			out = append(out, Problem{Path: p, Detail: "the ledger record seals it, and the ledger holds no such record"})
+		}
+	}
+	return out
 }
 
 // missingRetired are the records a retired key's record set names that are
@@ -565,16 +688,16 @@ func (l *Ledger) missingRetired(t Trust) []Problem {
 	return out
 }
 
-// IsRecordPath reports whether path is where the ledger keeps an act, a pin
-// or a set-aside.
+// IsRecordPath reports whether path is where the ledger keeps an act, a pin,
+// a set-aside or its ledger record.
 func IsRecordPath(path string) bool {
-	return actPath.MatchString(path) || pinPath.MatchString(path) || asidePath.MatchString(path)
+	return path == act.LedgerPath || actPath.MatchString(path) || pinPath.MatchString(path) || asidePath.MatchString(path)
 }
 
-// SignedBy are the paths of every act, pin and set-aside on the ledger signed
-// with key, sorted: what a retired key's record set lists. It reads the ledger
-// as Read returns it, before Admit sorts anything out, so a record set aside
-// is listed too. A record is matched by the key its envelope names; whether
+// SignedBy are the paths of every act, pin and set-aside on the ledger, and
+// its ledger record, signed with key, sorted: what a retired key's record set
+// lists. It reads the ledger as Read returns it, before Admit sorts anything
+// out, so a record set aside is listed too. A record is matched by the key its envelope names; whether
 // its signature verifies is Admit's question.
 func (l *Ledger) SignedBy(key sig.PublicKey) []string {
 	want := key.Fingerprint()
@@ -592,6 +715,9 @@ func (l *Ledger) SignedBy(key sig.PublicKey) []string {
 	}
 	for _, a := range l.Asides {
 		add(a.Aside.Path(), a.Sig)
+	}
+	if l.LedgerRecord != nil {
+		add(act.LedgerPath, l.LedgerRecord.Sig)
 	}
 	sort.Strings(out)
 	return out
@@ -659,9 +785,11 @@ type admission struct {
 	verdicts map[string]*asideVerdict
 }
 
-// asideVerdict is a set-aside's place: counted when neither field is set.
+// asideVerdict is a set-aside's place: counted when neither problem nor
+// leftOut is set. A set-aside from another ledger is left out as foreign.
 type asideVerdict struct {
 	problem, leftOut string
+	foreign          bool
 }
 
 // verdict decides whether the set-aside at path counts. Whether a recovery
@@ -680,9 +808,12 @@ func (ad *admission) verdict(path string) *asideVerdict {
 	rec := ad.asides[path]
 	v := &asideVerdict{}
 	why, err := ad.trust.Aside(rec)
+	foreign := ad.l.foreign(path, rec.Aside.Bound(), rec.Aside.Ledger)
 	switch {
 	case err != nil:
 		v.problem = err.Error()
+	case foreign != "":
+		v.leftOut, v.foreign = foreign, true
 	case why != "":
 		v.leftOut = why
 	default:
@@ -696,8 +827,9 @@ func (ad *admission) verdict(path string) *asideVerdict {
 // may. The target must be on the tip with exactly the bytes the set-aside
 // names. By its own authority, a signer sets aside only a counted grant it
 // recorded itself, of its own shape; by recovery, anything but a counted pin,
-// which would change how every entry is hashed, or a counted set-aside, which
-// is never undone.
+// which would change how every entry is hashed, the counted ledger record,
+// which says which ledger this is, or a counted set-aside, which is never
+// undone.
 func (ad *admission) targetRule(rec act.AsideRecord) string {
 	a := rec.Aside
 	data, ok := ad.l.targets[a.Target]
@@ -711,6 +843,8 @@ func (ad *admission) targetRule(rec act.AsideRecord) string {
 		switch {
 		case ad.pins[a.Target]:
 			return fmt.Sprintf("its target %s is a counted pin, which no set-aside takes out", a.Target)
+		case a.Target == act.LedgerPath && ad.l.self != nil:
+			return fmt.Sprintf("its target %s is the counted ledger record, which no set-aside takes out", a.Target)
 		case asidePath.MatchString(a.Target):
 			if _, parsed := ad.asides[a.Target]; parsed {
 				if v := ad.verdict(a.Target); v.problem == "" && v.leftOut == "" {
