@@ -340,6 +340,14 @@ Every reader runs the binder the ledger pins: built in, or
 another name or version, or prints an answer that breaks the contract is an
 error (exit 2), never a pass.
 
+writ checks only that name and version: it does not check the executable's
+path, bytes or a signature. So whoever controls a reader's `PATH`, or can
+write to a directory on it, controls what binds for that reader. A gate
+should prefer the built-in `corpus@1`, which is never looked up on `PATH`, or
+run writ with a fixed `PATH` and install external binders where only the
+gate's owner can write. See [docs/design.md](docs/design.md), "Finding a
+binder, and what writ checks" and "Trust".
+
 `verify --sources <dir>` maps a source `scheme:path` to the file
 `<dir>/scheme/path` (and a source with no scheme to `<dir>/path`). Words match
 verbatim up to whitespace, so a wrapped capture still matches. A tool's source
