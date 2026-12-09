@@ -44,18 +44,25 @@ while editing the rest does not.
 
 ## Status
 
-Version 0.2.0. writ signs every record itself, with post-quantum keys:
-ML-DSA-65 for writers and SLH-DSA-SHA2-128s for recovery keys (see "Keys" and
-[docs/cryptography.md](docs/cryptography.md)). The on-branch formats (act
-version 3, pin version 2, set-aside version 2), the signer-list format and
-`corpus@1`'s hash are fixed within their versions: a change to any of them is
-a new version. The command line may still change.
+Version 0.2.0, and on `main` what follows it. writ signs every record
+itself, with post-quantum keys: ML-DSA-65 for writers and SLH-DSA-SHA2-128s
+for recovery keys (see "Keys" and [docs/cryptography.md](docs/cryptography.md)).
+The on-branch formats (act version 4, pin version 3, set-aside version 3 and
+the ledger record, version 1), the signer-list format and `corpus@1`'s hash
+are fixed within their versions: a change to any of them is a new version.
+The command line may still change.
 
-**writ 0.2.0 reads no 0.1 ledger.** writ 0.1 signed with OpenSSH signatures,
+**Every record names its ledger.** An act, pin or set-aside counts only on the
+ledger it was recorded on, even where another ledger's signer list holds the
+same key (see "Where acts live"). The 0.2.0 release wrote records that name
+no ledger (act version 3, pin version 2, set-aside version 2): this writ gives
+no result on a ledger 0.2.0 made until a person's writer seals it, and then
+counts its records there alone. See "Sealing a 0.2.0 ledger".
+
+**writ 0.2 reads no 0.1 ledger.** writ 0.1 signed with OpenSSH signatures,
 and 0.2 neither reads them nor reads 0.1's signer lists and keys, so a ledger
 recorded by 0.1 gives no result (exit 4) and its signer list is refused (exit
-2). Within 0.2, records keep verifying across releases. A 0.1 ledger is
-reset, not converted: see "Moving from 0.1".
+2). A 0.1 ledger is reset, not converted: see "Moving from 0.1".
 
 ## Driving writ from a script or agent
 
@@ -134,10 +141,19 @@ its standing.
 
 On an orphan branch named `writ` in the corpus's own repository: one file per
 act, `acts/<year>/<id>.json`, where the id is the SHA-256 of the signed act,
-the signed binder pin, `pins/<id>.json`, and any set-asides,
-`asides/<year>/<id>.json`. A plain `git clone` or
-`git fetch` brings it, and nothing is configured in any clone. Readers read the local `writ` branch or `origin/writ`, whichever contains
-the other.
+the signed binder pin, `pins/<id>.json`, any set-asides,
+`asides/<year>/<id>.json`, and the signed ledger record, `ledger.json`. A
+plain `git clone` or `git fetch` brings it, and nothing is configured in any
+clone. Readers read the local `writ` branch or `origin/writ`, whichever
+contains the other.
+
+The ledger record gives the ledger its id, 32 random bytes `writ init` draws
+when it starts the branch. Every act, pin and set-aside names that id in the
+bytes it signs, so a record copied onto another ledger names an id that is not
+that ledger's, whoever signed it. Readers leave it out and say so, and
+`verify` reports it (see "Readers"). A ledger with no ledger record, or one
+the reader does not count, gives no result (exit 4): nothing on it could tell
+its own records from copies.
 
 Each signer records acts from a writer clone `writ init` makes for it, in a
 directory only that writer can reach and never in a repository a task agent
@@ -238,8 +254,10 @@ an SSH key, because git pushes to the forge over SSH, and writ never signs
 with it.
 
 `init` clones the corpus (no checkout), checks the key signs and verifies,
-creates the `writ` branch on the forge or adopts the existing one, and writes
-its configuration to `.git/writ/config.json` in that clone. It writes nothing
+creates the `writ` branch on the forge with its ledger record or adopts the
+existing one, and writes its configuration to `.git/writ/config.json` in that
+clone. On a ledger writ 0.2.0 made, a person's writer also seals it (see
+"Sealing a 0.2.0 ledger"); a tool's writer waits for that. It writes nothing
 to the corpus's own branches. `--as` is the principal the key is listed under on
 signer lists; `--by` is the person whose acts these are, and
 `--tool "<name> <version>"` in its place makes a tool's writer (see "Several
@@ -287,12 +305,12 @@ lacks acts this clone had already published (a rewind), it commits the union of
 both tips and says so; if the forge lost the ledger branch altogether, it
 pushes the ledger this clone holds and says so. Two files at one path with
 different bytes are refused, never merged, and so is any forge commit, even one
-on top of this clone's tip, that changes or removes an act, pin or set-aside
-(exit 4, naming the path and the commit): the clone keeps its own tip. An act recorded but not pushed is
+on top of this clone's tip, that changes or removes an act, pin, set-aside or
+the ledger record (exit 4, naming the path and the commit): the clone keeps its own tip. An act recorded but not pushed is
 reported (exit 5) until `writ sync` publishes it.
 
-Each act is stamped one second after every act on the ledger when that is
-later than the writer's clock. writ refuses (exit 5) to stamp an act more than
+Each act is stamped one second after every act on the ledger, except one from
+another ledger, when that is later than the writer's clock. writ refuses (exit 5) to stamp an act more than
 a day past its clock, and names the act that dates the ledger that far ahead.
 
 ## Readers
@@ -314,8 +332,9 @@ writ hash <entry> [--at <commit>]
   entry's hash at this commit? The first line of output says why. Given
   several entries, it passes only when every one does (see "Several
   vouchers").
-- `verify`: every act is well formed and signed by a key the signer list names
-  for the act's `recorded_by`; every ledger commit only adds files; with
+- `verify`: every act is well formed, signed by a key the signer list names
+  for the act's `recorded_by`, and recorded on this ledger; every ledger
+  commit only adds files; with
   `--since`, the ledger still contains a tip verified before (a rewind witness);
   with `--sources`, each act's words appear in the capture its source names,
   and each tool's report hashes to the digest its act recorded. A file set
@@ -329,6 +348,15 @@ writ hash <entry> [--at <commit>]
   tool's act, the tool, its result, its report and source. An act set aside is
   shown in its place, marked, with the record that set it aside.
 - `hash`: the entry's binding hash, from the pinned binder.
+
+Every reader counts only records of the ledger it reads: an act, pin or
+set-aside naming another ledger's id is left out of `status`, `check` and
+`why`, listed under "from another ledger" and counting for nothing, so a
+copied grant grants nothing, a copied release ends nothing and a copied pin
+pins nothing, while the gate keeps answering from the ledger's own records.
+`verify` reports each one as a problem (exit 4) until the recovery key sets it
+aside (see "Setting aside"). `status --json` marks them `"foreign": true`
+under `left_out`, and gives the ledger's id as `ledger.id`.
 
 An entry is `kind:slug`, or a bare slug when exactly one kind answers to it.
 
@@ -392,7 +420,9 @@ Lines that are blank or start with `#` are ignored.
 
 ### In CI
 
-Depth 1 is enough, because every signature is on the record, not the history:
+Depth 1 is enough, because every signature is on the record, not the history,
+and every record names its ledger in the bytes it signs, so a copy from another
+ledger is told at depth 1 as in a full clone:
 
 ```sh
 git fetch --depth 1 "$SERVER/$REPO.git" refs/heads/writ:refs/heads/writ
@@ -424,6 +454,11 @@ writ check <entry> --at "$SHA" --signers <signer list> --witness <witness>
 # After a merge, in a job on the protected branch only.
 writ verify --signers <signer list> --witness <witness> --update-witness
 ```
+
+The same holds for a tip whose ledger record was replaced, with another
+ledger's record and that ledger's acts: it changes a file, which `verify` with
+the history and a witnessed gate refuse, and which a depth 1 gate without a
+witness reads as it finds it, the other ledger's acts counting.
 
 The witness is one `<blob> <path>` line for each file of the last tip the gate
 accepted, sorted by path. A tip that lacks a listed path, or holds another blob
@@ -563,8 +598,8 @@ Two authorities may set a file aside:
   entry, which `release` would have ended too. It is signed like an act; a
   tool's writer gives `--result` and `--report` in place of `--words`.
 - **The recovery key**: `writ recover set-aside <path or id> --key <key> --by
-  <person> --words ... --source ...` sets aside any file but a counted pin or a
-  counted set-aside: a broken or forged file, a stray file, another signer's
+  <person> --words ... --source ...` sets aside any file but a counted pin, the
+  counted ledger record or a counted set-aside: a broken or forged file, a stray file, another signer's
   act, or a release (which restores the grants it ended). It is signed under
   `writ-recover@v1` by a key whose signer-list line names that namespace
   itself; a line with no `namespaces=` option, which lists a key for any
@@ -622,7 +657,8 @@ trusted-agent retired="trusted-agent-k1.records"   ml-dsa-65 MIIHsjALBglg...K1
 `retire-key` verifies the ledger first, as `verify` does with the same
 `--signers`, `--rules`, `--since` and `--witness`, and lists nothing from a tip
 that fails (exit 4). The record set holds one ledger path per line, every act,
-pin and set-aside the key signed, those set aside included, after comment
+pin and set-aside the key signed and the ledger record if it signed that, those
+set aside included, after comment
 lines naming the key and the tip. It prints the signer-list line to use. The
 file lives beside the signer list, named relative to it, and is reviewed with
 it; it is never on the ledger, so no record can widen it.
@@ -695,6 +731,42 @@ directions between the two algorithms writ knows.
    one aside with the recovery key (`writ recover set-aside`). If the recovery
    key is itself of A, move it first, by steps 2 to 5.
 
+## Sealing a 0.2.0 ledger
+
+writ 0.2.0's records name no ledger, so nothing in them tells a record made on
+a ledger from one copied in from another ledger whose signer list holds the
+same key. This writ gives no result on such a ledger (exit 4, "the ledger has
+no ledger record") until a person's writer seals it, once:
+
+```sh
+writ init --corpus <forge> --dir <the owner's writer clone> --key ... --as ... --by ... --signers ...
+```
+
+with the flags it was made with. init writes the ledger record: a new ledger
+id, and the path of every record already on the branch, signed. Those records
+keep counting, on this ledger and no other; one copied in later, or from a
+ledger sealed elsewhere, is not on the list and counts for nothing. init
+refuses to seal an act whose `at_commit` is not a commit of this corpus,
+neither in its clone nor on the forge: it was recorded against another
+repository and copied in. init names each, as a warning; it counts for
+nothing, and `verify` reports it until the recovery key sets it aside. A copy
+from a ledger of a fork, which shares this corpus's commits, is not caught
+that way: if one may have been copied in, read `writ why` for each entry
+before sealing.
+
+Then:
+
+1. Upgrade writ for every other writer, tools' included. Each reads the
+   ledger's id from its record when it writes, and needs no new `init`. A
+   writer still on 0.2.0 records nothing on the sealed ledger (exit 4).
+2. Upgrade every gate. A gate on 0.2.0 gives no result on the sealed ledger
+   (exit 4), and one on this writ none on an unsealed one, never a pass, so
+   seal and upgrade the gates together. The seal only adds a file, so a gate's
+   witness accepts it, and `verify --since` passes over it.
+
+If two writers seal at once, the one whose push loses takes the other's ledger
+record, and says so.
+
 ## Moving from 0.1
 
 writ 0.2 reads no ledger, signer list or key from writ 0.1, so a 0.1 ledger is
@@ -718,8 +790,8 @@ operator's, never an agent's:
    review it as any gate change.
 6. **Start a new ledger branch**: with the forge's protection lifted, delete
    the `writ` branch, then `writ init` each writer with its new key, in a
-   fresh directory; the first creates the branch and pins the binder. Put the
-   protection back.
+   fresh directory; the first creates the branch, its ledger record and its
+   pin. Put the protection back.
 7. **Record again** each grant that still stands, with the person's original
    words and source, from its writer clone, at the commit it was granted at
    when that content still binds the same (`--at <commit>`).
@@ -856,8 +928,8 @@ Seeding from a tip that lost files accepts that loss for good.
 | 1 | `status`: something granted was edited since its grant |
 | 2 | error: bad usage, or writ could not read what it needed, including a pinned binder that is missing, misnamed or breaks its contract, a `--witness` file that is missing, unreadable or malformed, a signer list whose retirement is unclear or whose record set is missing or malformed, a signer list with an OpenSSH line, an unknown algorithm or an unretired key of a `retired-only` algorithm, a key file that is missing, unreadable, too open, encrypted or in OpenSSH's format, given to `init`, `recover` or `retire-key`, `init` with a retired key or one of a `retired-only` algorithm, and a `keygen` refused (an unknown or `retired-only` algorithm, or a file that exists) |
 | 3 | no ledger in this repository (never reported as an empty one) |
-| 4 | the ledger fails verification: a malformed act, pin or set-aside, including one whose signature envelope is malformed or names an algorithm writ does not know, and every record writ 0.1 wrote; a bad or unlisted signature, a set-aside that breaks its rules, a history that edits or removes an act, or a forge commit that does so, which `sync` will not take; a rewind, a file the `--witness` lists that the tip lacks or holds other bytes at, words missing from their source or a report that does not match; a tool's act read without `--rules`; a record a retired key's record set names that the ledger lacks; under `--rules`, every pin left out; and for `verify`, any record the rules leave out or a retired key signed outside its record set; a write onto such a ledger, or a recovery set-aside that clears none of its problems; or `binder test` found a check the binder fails |
-| 5 | a write refused: outside the writer clone, an entry the binder cannot bind, nothing in force to release, an act not published, an act the writer's own signer rules would leave out or signed by a key its signer list retires, an act or pin that would be stamped more than a day past the writer's clock, a binder init cannot open, a ledger on which init counts no pin (its signer list fails every pin, or its rules leave them all out), a tool's writer with no ledger to adopt, a set-aside of what its authority may not take out (another signer's act or a release by `set-aside`, a counted pin or set-aside by `recover`), a key that is not a recovery key, a set-aside that would add a problem, a writer whose own key cannot sign (unreadable, in OpenSSH's format as a writer made by writ 0.1 holds, or of a `retired-only` algorithm) |
+| 4 | the ledger fails verification: a malformed act, pin, set-aside or ledger record, including one whose signature envelope is malformed or names an algorithm writ does not know, and every record writ 0.1 wrote; a ledger with no ledger record, as writ 0.2.0 made one until it is sealed, or one whose record the reader does not count; a record the ledger record seals that the ledger lacks; a bad or unlisted signature, a set-aside that breaks its rules, a history that edits or removes an act, or a forge commit that does so, which `sync` will not take; a rewind, a file the `--witness` lists that the tip lacks or holds other bytes at, words missing from their source or a report that does not match; a tool's act read without `--rules`; a record a retired key's record set names that the ledger lacks; under `--rules`, every pin left out; and for `verify`, any record the rules leave out, a retired key signed outside its record set, or another ledger recorded; a write onto such a ledger, or a recovery set-aside that clears none of its problems; or `binder test` found a check the binder fails |
+| 5 | a write refused: outside the writer clone, an entry the binder cannot bind, nothing in force to release, an act not published, an act the writer's own signer rules would leave out or signed by a key its signer list retires, an act or pin that would be stamped more than a day past the writer's clock, a binder init cannot open, a ledger on which init counts no pin (its signer list fails every pin, or its rules leave them all out), a tool's writer with no ledger to adopt or on a ledger not yet sealed, a set-aside of what its authority may not take out (another signer's act or a release by `set-aside`, a counted pin, the counted ledger record or a counted set-aside by `recover`), a key that is not a recovery key, a set-aside that would add a problem, a writer whose own key cannot sign (unreadable, in OpenSSH's format as a writer made by writ 0.1 holds, or of a `retired-only` algorithm) |
 | 10 | `check`: no grant in force for an entry as it is |
 
 A gate should read 0 as a pass, 10 as a fail and anything else as no result.

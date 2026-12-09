@@ -37,7 +37,7 @@ func render(name string, fs []field, s Sig) []byte {
 		b.WriteString("    ")
 		writeString(&b, f.key)
 		b.WriteString(": ")
-		f.write(&b)
+		f.writeIndented(&b, "    ")
 		if i < len(fs)-1 {
 			b.WriteByte(',')
 		}
@@ -93,6 +93,18 @@ func Parse(path string, data []byte) (Record, error) {
 		strs["hash"], strs["binder"] = &a.Hash, &a.Binder
 		want = append(want, "hash", "binder")
 	}
+	// The version decides whether the act names its ledger.
+	if vRaw, ok := raw["v"]; ok {
+		n, err := strconv.Atoi(string(vRaw))
+		if err != nil {
+			return Record{}, fmt.Errorf("v is not an integer")
+		}
+		a.V = n
+	}
+	if a.Bound() {
+		strs["ledger"] = &a.Ledger
+		want = append(want, "ledger")
+	}
 	if err := exactKeys("the act", raw, want); err != nil {
 		return Record{}, err
 	}
@@ -101,11 +113,6 @@ func Parse(path string, data []byte) (Record, error) {
 			return Record{}, fmt.Errorf("%s is not a string", k)
 		}
 	}
-	n, err := strconv.Atoi(string(raw["v"]))
-	if err != nil {
-		return Record{}, fmt.Errorf("v is not an integer")
-	}
-	a.V = n
 	if err := a.Validate(); err != nil {
 		return Record{}, err
 	}

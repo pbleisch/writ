@@ -18,10 +18,14 @@ func fakeSig() Sig {
 	return Sig{Alg: sig.MLDSA65, Key: "sha256:" + strings.Repeat("e3", 32), Value: v}
 }
 
-// sample is a grant: it records its verb and its binder.
+// testLedger is the id of the ledger the samples were recorded on.
+var testLedger = strings.Repeat("1e", 32)
+
+// sample is a grant: it records its verb and its binder, and names its ledger.
 func sample() Act {
 	return Act{
 		V:          Version,
+		Ledger:     testLedger,
 		Kind:       Grant,
 		Verb:       Approve,
 		Entry:      "deliverable:feeder-step-one",
@@ -42,8 +46,8 @@ func TestCanonicalBytesAreFixed(t *testing.T) {
 	a := sample()
 	a.Words = "quote \" backslash \\ newline \n tab \t bell \a é"
 	want := `{"at":"2026-12-06T00:35:52Z","at_commit":"` + a.AtCommit + `","binder":"corpus@1","by":"Alex",` +
-		`"entry":"deliverable:feeder-step-one","hash":"` + a.Hash + `","kind":"grant",` +
-		`"recorded_by":"trusted-agent","source":"chat:feeder-step-one-approval","v":3,"verb":"approve",` +
+		`"entry":"deliverable:feeder-step-one","hash":"` + a.Hash + `","kind":"grant","ledger":"` + testLedger + `",` +
+		`"recorded_by":"trusted-agent","source":"chat:feeder-step-one-approval","v":4,"verb":"approve",` +
 		`"words":"quote \" backslash \\ newline \n tab \t bell \u0007 é"}`
 	if got := string(a.Canonical()); got != want {
 		t.Fatalf("canonical bytes\n got %s\nwant %s", got, want)
@@ -51,11 +55,52 @@ func TestCanonicalBytesAreFixed(t *testing.T) {
 	r := sample()
 	r.Kind, r.Verb, r.Hash, r.Binder = Retire, Release, "", ""
 	want = `{"at":"2026-12-06T00:35:52Z","at_commit":"` + r.AtCommit + `","by":"Alex",` +
-		`"entry":"deliverable:feeder-step-one","kind":"retire",` +
-		`"recorded_by":"trusted-agent","source":"chat:feeder-step-one-approval","v":3,"verb":"release",` +
+		`"entry":"deliverable:feeder-step-one","kind":"retire","ledger":"` + testLedger + `",` +
+		`"recorded_by":"trusted-agent","source":"chat:feeder-step-one-approval","v":4,"verb":"release",` +
 		`"words":"yes, approve step 1 as written"}`
 	if got := string(r.Canonical()); got != want {
 		t.Fatalf("retire bytes\n got %s\nwant %s", got, want)
+	}
+	// An act writ 0.2.0 wrote, version 3, names no ledger, and its bytes are
+	// still exactly the ones it signed.
+	u := unbound()
+	want = `{"at":"2026-12-06T00:35:52Z","at_commit":"` + u.AtCommit + `","binder":"corpus@1","by":"Alex",` +
+		`"entry":"deliverable:feeder-step-one","hash":"` + u.Hash + `","kind":"grant",` +
+		`"recorded_by":"trusted-agent","source":"chat:feeder-step-one-approval","v":3,"verb":"approve",` +
+		`"words":"yes, approve step 1 as written"}`
+	if got := string(u.Canonical()); got != want {
+		t.Fatalf("version 3 bytes\n got %s\nwant %s", got, want)
+	}
+}
+
+// unbound is the sample as writ 0.2.0 wrote it: version 3, naming no ledger.
+func unbound() Act {
+	a := sample()
+	a.V, a.Ledger = UnboundVersion, ""
+	return a
+}
+
+// Two acts that differ only in the ledger they name are two acts, at two
+// paths, and only a version 3 act names none.
+func TestAnActNamesItsLedger(t *testing.T) {
+	a, b := sample(), sample()
+	b.Ledger = strings.Repeat("2f", 32)
+	if a.ID() == b.ID() || a.Path() == b.Path() {
+		t.Fatal("acts on two ledgers share an id")
+	}
+	if !a.Bound() || unbound().Bound() {
+		t.Error("Bound does not tell an act that names its ledger from one that names none")
+	}
+	r := Record{Act: unbound(), Sig: fakeSig()}
+	got, err := Parse(r.Act.Path(), r.File())
+	if err != nil {
+		t.Fatalf("a version 3 act does not parse: %v\n%s", err, r.File())
+	}
+	if !reflect.DeepEqual(got, r) {
+		t.Fatalf("a version 3 act changed in a round trip: %+v", got)
+	}
+	if strings.Contains(string(r.File()), `"ledger"`) {
+		t.Errorf("a version 3 act names a ledger:\n%s", r.File())
 	}
 }
 
@@ -117,10 +162,13 @@ func TestAFileRoundTripsAndNothingElseParses(t *testing.T) {
 		{"an escaped é", r.Act.Path(), strings.Replace(string(file), "Alex", `Aléx`, 1)},
 		{"an unknown key", r.Act.Path(), strings.Replace(string(file), `"at": `, `"extra": "x",`+"\n    "+`"at": `, 1)},
 		{"a missing key", r.Act.Path(), strings.Replace(string(file), `    "by": "Alex",`+"\n", "", 1)},
-		{"a string version", r.Act.Path(), strings.Replace(string(file), `"v": 3`, `"v": "3"`, 1)},
+		{"a string version", r.Act.Path(), strings.Replace(string(file), `"v": 4`, `"v": "4"`, 1)},
 		{"a hash on a retire", retire.Path(), strings.Replace(string(file), `"kind": "grant"`, `"kind": "retire"`, 1)},
-		{"version 2", r.Act.Path(), strings.Replace(string(file), `"v": 3`, `"v": 2`, 1)},
-		{"version 1", r.Act.Path(), strings.Replace(string(file), `"v": 3`, `"v": 1`, 1)},
+		{"version 3 naming a ledger", r.Act.Path(), strings.Replace(string(file), `"v": 4`, `"v": 3`, 1)},
+		{"version 4 naming none", r.Act.Path(), strings.Replace(string(file), `    "ledger": "`+testLedger+`",`+"\n", "", 1)},
+		{"another ledger", r.Act.Path(), strings.Replace(string(file), testLedger, strings.Repeat("2f", 32), 1)},
+		{"version 2", r.Act.Path(), strings.Replace(string(file), `"v": 4`, `"v": 2`, 1)},
+		{"version 1", r.Act.Path(), strings.Replace(string(file), `"v": 4`, `"v": 1`, 1)},
 		{"trailing data", r.Act.Path(), string(file) + "{}"},
 		{"not JSON", r.Act.Path(), "nope"},
 	} {
@@ -153,7 +201,11 @@ func TestValidateRefusesWhatAnActCannotSay(t *testing.T) {
 		{"another kind", func(a *Act) { a.Kind = "ratified" }},
 		{"version 2", func(a *Act) { a.V = 2 }},
 		{"version 1", func(a *Act) { a.V = 1 }},
-		{"a later version", func(a *Act) { a.V = 4 }},
+		{"a later version", func(a *Act) { a.V = 5 }},
+		{"no ledger", func(a *Act) { a.Ledger = "" }},
+		{"a short ledger id", func(a *Act) { a.Ledger = "1e1e" }},
+		{"an uppercase ledger id", func(a *Act) { a.Ledger = strings.Repeat("1E", 32) }},
+		{"version 3 naming a ledger", func(a *Act) { a.V = UnboundVersion }},
 		{"a source with a newline", func(a *Act) { a.Source = "a\nb" }},
 	} {
 		a := sample()
@@ -192,17 +244,17 @@ func tool() Act {
 func TestAToolActsBytesAreFixed(t *testing.T) {
 	a := tool()
 	want := `{"at":"2026-12-06T00:35:52Z","at_commit":"` + a.AtCommit + `","binder":"corpus@1",` +
-		`"entry":"scan:9f3c2e1","hash":"` + a.Hash + `","kind":"grant","recorded_by":"scanner",` +
+		`"entry":"scan:9f3c2e1","hash":"` + a.Hash + `","kind":"grant","ledger":"` + testLedger + `","recorded_by":"scanner",` +
 		`"report":"` + a.Report + `","result":"clean: 0 findings","source":"ci:scans/9f3c2e1.json",` +
-		`"tool":"trivy 0.58.1","v":3,"verb":"ratify"}`
+		`"tool":"trivy 0.58.1","v":4,"verb":"ratify"}`
 	if got := string(a.Canonical()); got != want {
 		t.Fatalf("a tool's canonical bytes\n got %s\nwant %s", got, want)
 	}
 	r := tool()
 	r.Kind, r.Verb, r.Hash, r.Binder = Retire, Release, "", ""
 	want = `{"at":"2026-12-06T00:35:52Z","at_commit":"` + r.AtCommit + `","entry":"scan:9f3c2e1","kind":"retire",` +
-		`"recorded_by":"scanner","report":"` + r.Report + `","result":"clean: 0 findings",` +
-		`"source":"ci:scans/9f3c2e1.json","tool":"trivy 0.58.1","v":3,"verb":"release"}`
+		`"ledger":"` + testLedger + `","recorded_by":"scanner","report":"` + r.Report + `","result":"clean: 0 findings",` +
+		`"source":"ci:scans/9f3c2e1.json","tool":"trivy 0.58.1","v":4,"verb":"release"}`
 	if got := string(r.Canonical()); got != want {
 		t.Fatalf("a tool's retire bytes\n got %s\nwant %s", got, want)
 	}

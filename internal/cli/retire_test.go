@@ -46,9 +46,10 @@ func (l *lab) retire() retirement {
 	return rt
 }
 
-// release is an act releasing entry, recorded as trusted-agent.
-func release(entry, commit, at string) act.Act {
-	return act.Act{V: act.Version, Kind: act.Retire, Verb: act.Release, Entry: entry, AtCommit: commit,
+// release is an act on the lab's ledger releasing entry, recorded as
+// trusted-agent.
+func (l *lab) release(entry, commit, at string) act.Act {
+	return act.Act{V: act.Version, Ledger: l.ledgerID(), Kind: act.Retire, Verb: act.Release, Entry: entry, AtCommit: commit,
 		At: at, By: "Alex", RecordedBy: "trusted-agent", Words: "drop it", Source: "chat:theft"}
 }
 
@@ -91,7 +92,7 @@ func TestRotatingAKeyWithARecordSetKeepsEveryApproval(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	theft := release(deliverable, commit, at.Add(time.Second).Format(act.TimeFormat))
+	theft := l.release(deliverable, commit, at.Add(time.Second).Format(act.TimeFormat))
 	l.pushAct(l.reader("thief"), theft, l.key, act.Sig{})
 	l.git(gate, "fetch", "-q")
 	r := l.expect(cli.ExitOK, gate, "check", deliverable, notesDecision, workDecision, "--at", commit, "--signers", rt.signers)
@@ -193,7 +194,7 @@ func TestAWriterWithARetiredKeyRecordsNothing(t *testing.T) {
 // keys are writ's, not OpenSSH's. So no gate left on v0.1.0 reads a moved list
 // as anything but an error.
 func TestWritV010RefusesA02SignerList(t *testing.T) {
-	old := buildV010(t)
+	old := buildRelease(t, "v0.1.0")
 	l := newLab(t)
 	commit := l.git(l.author, "rev-parse", "HEAD")
 	l.approve(deliverable, words)
@@ -204,7 +205,7 @@ func TestWritV010RefusesA02SignerList(t *testing.T) {
 			{"check", deliverable, "--at", commit, "--signers", list},
 			{"verify", "--signers", list},
 		} {
-			r := runV010(t, old, gate, args...)
+			r := runRelease(t, old, gate, args...)
 			if r.code != cli.ExitError {
 				t.Errorf("v0.1.0 writ %s with %s: want exit 2, got %s", args[0], name, r)
 			}

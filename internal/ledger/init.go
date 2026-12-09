@@ -27,7 +27,9 @@ under acts/<year>/<id>.json, where the id is the SHA-256 of the signed act.
 Nothing here is edited by hand. Acts are only ever added, each by the writer
 clone configured for its signer, and every act is signed by writ under the
 namespace writ-act@v1. pins/ names the binder that computes binding hashes,
-signed the same way; the latest pin is in force. Read standing with: writ status
+signed the same way; the latest pin is in force. ledger.json gives this ledger
+its id, which every act, pin and set-aside here names, so a record copied from
+another ledger counts for nothing here. Read standing with: writ status
 `
 
 // InitOptions are writ init's inputs.
@@ -71,6 +73,23 @@ type InitResult struct {
 	// added a pin for it.
 	Binder   ids.Binder
 	Repinned bool
+	// Ledger is the ledger's id, as its ledger record names it.
+	Ledger string
+	// Seal is set when init sealed a ledger writ 0.2.0 made.
+	Seal *Seal
+}
+
+// Seal says what sealing a ledger writ 0.2.0 made did.
+type Seal struct {
+	// Sealed are the records already on the ledger that its new ledger record
+	// seals, so they count here and on no other ledger.
+	Sealed []string
+	// Unsealed are the acts it refused to seal, and why: each counts for
+	// nothing from now on, and verify reports it until it is set aside.
+	Unsealed []Problem
+	// Adopted is set when another writer sealed the ledger first, and init
+	// took its ledger record in place of its own.
+	Adopted bool
 }
 
 // Init makes the writer clone, checks the signing key signs and verifies,
@@ -94,7 +113,7 @@ func Init(o InitOptions) (*InitResult, error) {
 	case o.Tool != "" && o.Rules == "":
 		return nil, errors.New("a tool's writer needs --signers and --rules: only signer rules say who is a tool, and a reader without them refuses every tool's act")
 	}
-	probe := act.Act{V: act.Version, Kind: act.Retire, Verb: act.Release, Entry: "x:y", AtCommit: "0000000000000000000000000000000000000000",
+	probe := act.Act{V: act.Version, Ledger: strings.Repeat("0", 64), Kind: act.Retire, Verb: act.Release, Entry: "x:y", AtCommit: "0000000000000000000000000000000000000000",
 		At: "2000-01-01T00:00:00Z", By: o.By, RecordedBy: o.As, Words: "w", Source: "s"}
 	if o.Tool != "" {
 		probe.By, probe.Words, probe.Tool, probe.Result, probe.Report = "", "", o.Tool, "r", "sha256:"+strings.Repeat("0", 64)
@@ -230,17 +249,21 @@ func Init(o InitOptions) (*InitResult, error) {
 			want = ids.Corpus
 		}
 		at, _ := Stamp(clock(o.Now), nil) // a new ledger: nothing to stamp after
-		pin, err := SignPin(cfg, act.Pin{V: act.PinVersion, Binder: want.String(), At: at, RecordedBy: cfg.As}, trust)
+		self, err := SignLedger(cfg, act.Ledger{V: act.LedgerVersion, ID: act.NewLedgerID(), At: at, RecordedBy: cfg.As}, trust)
+		if err != nil {
+			return nil, err
+		}
+		pin, err := SignPin(cfg, act.Pin{V: act.PinVersion, Ledger: self.Ledger.ID, Binder: want.String(), At: at, RecordedBy: cfg.As}, trust)
 		if err != nil {
 			return nil, err
 		}
 		files := map[string]string{}
-		for path, data := range map[string][]byte{ReadmePath: []byte(readme), pin.Pin.Path(): pin.File()} {
+		for path, data := range map[string][]byte{ReadmePath: []byte(readme), act.LedgerPath: self.File(), pin.Pin.Path(): pin.File()} {
 			if files[path], err = r.RunInput(data, "hash-object", "-w", "--stdin"); err != nil {
 				return nil, err
 			}
 		}
-		root, err := w.commit("", nil, files, "start the writ ledger\n\npin binder "+want.String()+"\n")
+		root, err := w.commit("", nil, files, "start the writ ledger\n\nledger "+self.Ledger.ID+"\npin binder "+want.String()+"\n")
 		if err != nil {
 			return nil, err
 		}
@@ -262,13 +285,26 @@ func Init(o InitOptions) (*InitResult, error) {
 	if err != nil {
 		return res, err
 	}
+	if !slices.ContainsFunc(l.Files, func(f gitx.TreeFile) bool { return f.Path == act.LedgerPath }) {
+		if o.Tool != "" {
+			return nil, refused("the ledger has no ledger record yet: writ 0.2.0 made it, and a person's writer seals it by running writ init again; make this tool's writer after that")
+		}
+		if res.Seal, err = w.seal(l, trust, clock(o.Now)); err != nil {
+			return res, err
+		}
+		if l, err = Read(r, Ref{Name: cfg.Branch, Tip: w.localTip()}); err != nil {
+			return res, err
+		}
+	}
 	// A new pin is stamped after every pin on the ledger, those these rules
 	// leave out included: a gate that counts another pin must see this one
-	// as the later.
+	// as the later. A pin set aside, or one from another ledger, dates
+	// nothing.
 	seen := slices.Clone(l.Pins)
 	l.Admit(trust)
 	seen = slices.DeleteFunc(seen, func(p act.PinRecord) bool {
-		return slices.ContainsFunc(l.SetAside, func(s SetAside) bool { return s.Path == p.Pin.Path() })
+		return slices.ContainsFunc(l.SetAside, func(s SetAside) bool { return s.Path == p.Pin.Path() }) ||
+			slices.ContainsFunc(l.LeftOut, func(o LeftOut) bool { return o.Foreign && o.Path == p.Pin.Path() })
 	})
 	if len(seen) > 0 && len(l.Pins) == 0 {
 		// A pin that fails verification is the cause whether or not there
@@ -280,6 +316,14 @@ func Init(o InitOptions) (*InitResult, error) {
 		}
 		return nil, refused("the signer rules leave out every pin on the ledger, so its binder is unknown here; name who may pin on a pin line")
 	}
+	if l.ID() == "" {
+		for _, p := range l.Problems {
+			if p.Path == act.LedgerPath {
+				return nil, refused("the ledger record does not count here, so which ledger this is is unknown: %s", p)
+			}
+		}
+	}
+	res.Ledger = l.ID()
 	res.Binder = l.Binder()
 	if o.Binder.IsZero() || o.Binder == res.Binder {
 		return res, nil
@@ -288,7 +332,7 @@ func Init(o InitOptions) (*InitResult, error) {
 	if err != nil {
 		return res, refused("refusing to pin: %v", err)
 	}
-	pin, err := SignPin(cfg, act.Pin{V: act.PinVersion, Binder: o.Binder.String(), At: at, RecordedBy: cfg.As}, trust)
+	pin, err := SignPin(cfg, act.Pin{V: act.PinVersion, Ledger: l.ID(), Binder: o.Binder.String(), At: at, RecordedBy: cfg.As}, trust)
 	if err != nil {
 		return res, err
 	}
@@ -334,6 +378,125 @@ func SignPin(cfg *Config, p act.Pin, trust Trust) (act.PinRecord, error) {
 		return act.PinRecord{}, fmt.Errorf("the new pin would not count: %s", why)
 	}
 	return rec, nil
+}
+
+// SignLedger signs a ledger record with the configured key, as SignPin signs
+// a pin.
+func SignLedger(cfg *Config, l act.Ledger, trust Trust) (act.LedgerRecord, error) {
+	if err := l.Validate(); err != nil {
+		return act.LedgerRecord{}, err
+	}
+	k, err := cfg.SigningKey()
+	if err != nil {
+		return act.LedgerRecord{}, err
+	}
+	s, err := Sign(k, act.Namespace, l.Canonical())
+	if err != nil {
+		return act.LedgerRecord{}, err
+	}
+	rec := act.LedgerRecord{Ledger: l, Sig: s}
+	why, err := trust.LedgerRecord(rec)
+	if err != nil {
+		return act.LedgerRecord{}, fmt.Errorf("the new ledger record does not verify: %w", err)
+	}
+	if why != "" {
+		return act.LedgerRecord{}, fmt.Errorf("the new ledger record would not count: %s", why)
+	}
+	return rec, nil
+}
+
+// seal gives a ledger writ 0.2.0 made its ledger record: a new id, and the
+// path of every record already on the tip, read as Read returns them. Those
+// records name no ledger, and from now on count here only because the record
+// seals them, and on no other ledger. An act whose at_commit is not a commit
+// of this corpus, in this clone or on its forge, was not recorded on this
+// corpus's ledger, so it is left unsealed and counts for nothing; a pin or
+// set-aside has no commit to tell by. If another writer seals the ledger
+// first, its record is taken in place of this one.
+func (w *Writer) seal(l *Ledger, trust Trust, now time.Time) (*Seal, error) {
+	res := &Seal{}
+	var sealed []string
+	for _, rec := range l.Records {
+		a := rec.Act
+		switch {
+		case a.Bound():
+		case !w.holdsCommit(a.AtCommit):
+			res.Unsealed = append(res.Unsealed, Problem{Path: a.Path(), Detail: fmt.Sprintf(
+				"its at_commit %s is not a commit of this corpus, so it was not recorded on this ledger", short(a.AtCommit))})
+		default:
+			sealed = append(sealed, a.Path())
+		}
+	}
+	for _, p := range l.Pins {
+		if !p.Pin.Bound() {
+			sealed = append(sealed, p.Pin.Path())
+		}
+	}
+	for _, a := range l.Asides {
+		if !a.Aside.Bound() {
+			sealed = append(sealed, a.Aside.Path())
+		}
+	}
+	slices.Sort(sealed)
+	at, _ := Stamp(now, nil) // a ledger record orders nothing
+	rec, err := SignLedger(w.Cfg, act.Ledger{V: act.LedgerVersion, ID: act.NewLedgerID(), At: at, RecordedBy: w.Cfg.As, Sealed: sealed}, trust)
+	if err != nil {
+		return nil, err
+	}
+	res.Sealed = sealed
+	before := w.localTip()
+	msg := fmt.Sprintf("seal the writ ledger\n\nledger %s\nsealed %d record%s made before records named their ledger\nrecorded by %s\n",
+		rec.Ledger.ID, len(sealed), plural(len(sealed)), rec.Ledger.RecordedBy)
+	if _, err := w.appendFile(act.LedgerPath, rec.File(), msg); err != nil {
+		return nil, err
+	}
+	if _, err := w.Sync(); err != nil {
+		// Another writer may have sealed the ledger first: then its record
+		// is the ledger's, and this one, unpublished, is dropped.
+		notYet := fmt.Errorf("sealed the ledger in the writer clone, and the seal is not on the forge yet: %w", err)
+		if w.Fetch() != nil {
+			return nil, notYet
+		}
+		remote, rerr := w.Repo.RefCommit(w.trackingRef())
+		if rerr != nil || remote == "" {
+			return nil, notYet
+		}
+		if theirs, ferr := File(w.Repo, remote, act.LedgerPath); ferr != nil || theirs == nil {
+			return nil, notYet
+		}
+		if _, err := w.Repo.Run("update-ref", w.localRef(), before, w.localTip()); err != nil {
+			return nil, err
+		}
+		if _, err := w.Sync(); err != nil {
+			return nil, fmt.Errorf("another writer sealed the ledger, and this clone could not take its ledger record: %w", err)
+		}
+		return &Seal{Adopted: true}, nil
+	}
+	return res, nil
+}
+
+// holdsCommit reports whether commit is a commit of this corpus: in the
+// clone, or on the forge, which is asked for it by id. An act recorded at a
+// pull request's head that this clone never fetched is still on the forge.
+func (w *Writer) holdsCommit(commit string) bool {
+	if w.Repo.HasCommit(commit) {
+		return true
+	}
+	_, _ = w.Repo.Run("fetch", "--quiet", "--no-tags", "--no-write-fetch-head", w.Cfg.Remote, commit)
+	return w.Repo.HasCommit(commit)
+}
+
+// localTip is the local ledger tip, or "" when it cannot be read.
+func (w *Writer) localTip() string {
+	tip, _ := w.Local()
+	return tip
+}
+
+func plural(n int) string {
+	if n == 1 {
+		return ""
+	}
+	return "s"
 }
 
 // Trust loads the signer list and the signer rules the writer is configured

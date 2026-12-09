@@ -9,6 +9,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/pbleisch/writ/internal/act"
 	"github.com/pbleisch/writ/internal/cli"
 	"github.com/pbleisch/writ/internal/sig"
 )
@@ -79,29 +80,70 @@ func newLabWith(t *testing.T, initFlags ...string) *lab {
 	needTools(t)
 	isolate(t)
 	root := t.TempDir()
+	l := corpusAt(t, root, "lab")
+	l.key = l.keygen("supervisor")
+	l.worker = l.keygen("worker")
+	l.signers = filepath.Join(root, "agent-home", "signers")
+	l.write(l.signers, "trusted-agent "+l.pub(l.key)+"\n")
+	l.mustWrit(root, l.initArgs(initFlags...)...)
+	return l
+}
+
+// corpusAt makes a lab under root with no writer yet: the corpus repository,
+// made from testdata/lab and committed with a message naming the lab, and a
+// bare forge it is pushed to. Two labs' corpora hold the same files and never
+// the same commit.
+func corpusAt(t *testing.T, root, name string) *lab {
+	t.Helper()
 	l := &lab{t: t, root: root,
 		forge:  filepath.Join(root, "forge.git"),
 		author: filepath.Join(root, "author"),
-		writer: filepath.Join(root, "agent-home", "ledgers", "lab"),
+		writer: filepath.Join(root, "agent-home", "ledgers", name),
 	}
 	l.url = "file://" + l.forge
 
 	l.git(root, "init", "-q", "-b", "main", l.author)
 	copyDir(t, filepath.Join("..", "..", "testdata", "lab", "docs"), filepath.Join(l.author, "docs"))
 	l.git(l.author, "add", "-A")
-	l.git(l.author, "commit", "-q", "-m", "the lab corpus")
+	l.git(l.author, "commit", "-q", "-m", "the lab corpus: "+name)
 	l.git(root, "init", "-q", "--bare", "-b", "main", l.forge)
 	l.git(l.author, "remote", "add", "origin", l.url)
 	l.git(l.author, "push", "-q", "origin", "main")
-
-	l.key = l.keygen("supervisor")
-	l.worker = l.keygen("worker")
-	l.signers = filepath.Join(root, "agent-home", "signers")
-	l.write(l.signers, "trusted-agent "+l.pub(l.key)+"\n")
-
-	l.mustWrit(root, append([]string{"init", "--corpus", l.url, "--dir", l.writer, "--key", l.key,
-		"--as", "trusted-agent", "--by", "Alex", "--signers", l.signers}, initFlags...)...)
 	return l
+}
+
+// initArgs are writ init's arguments for the lab's writer clone: its key,
+// listed as trusted-agent, recording Alex's acts.
+func (l *lab) initArgs(more ...string) []string {
+	return append([]string{"init", "--corpus", l.url, "--dir", l.writer, "--key", l.key,
+		"--as", "trusted-agent", "--by", "Alex", "--signers", l.signers}, more...)
+}
+
+// ledgerID is the id the lab's ledger record names, as a record forged for
+// this ledger would name it.
+func (l *lab) ledgerID() string {
+	l.t.Helper()
+	rec, err := act.ParseLedger(act.LedgerPath, l.fileOf(act.LedgerPath))
+	if err != nil {
+		l.t.Fatalf("the lab's ledger record: %v", err)
+	}
+	return rec.Ledger.ID
+}
+
+// another is a second ledger beside l's, as one trusted agent serving two
+// repositories has: its own corpus repository and forge, holding the same lab
+// corpus, and its own writer clone, which signs with l's key as the same
+// principal on the same signer list.
+func (l *lab) another(name string) *lab {
+	l.t.Helper()
+	root := filepath.Join(l.root, name)
+	if err := os.MkdirAll(root, 0o755); err != nil {
+		l.t.Fatal(err)
+	}
+	o := corpusAt(l.t, root, name)
+	o.key, o.worker, o.signers = l.key, l.worker, l.signers
+	o.mustWrit(o.root, o.initArgs()...)
+	return o
 }
 
 // keygen makes a writer's key, as writ keygen --alg ml-dsa-65 does: a

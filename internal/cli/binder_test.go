@@ -208,7 +208,8 @@ func TestALedgerWithoutAPinReadsAsCorpus1(t *testing.T) {
 	l := newLab(t)
 	head := l.git(l.author, "rev-parse", "HEAD")
 	hash := strings.TrimSpace(l.mustWrit(l.author, "hash", deliverable).out)
-	grant := act.Act{V: act.Version, Kind: act.Grant, Verb: act.Approve, Entry: deliverable, Hash: hash, Binder: "corpus@1",
+	self := act.Ledger{V: act.LedgerVersion, ID: act.NewLedgerID(), At: "2026-12-06T00:35:00Z", RecordedBy: "trusted-agent"}
+	grant := act.Act{V: act.Version, Ledger: self.ID, Kind: act.Grant, Verb: act.Approve, Entry: deliverable, Hash: hash, Binder: "corpus@1",
 		AtCommit: head, At: "2026-12-06T00:35:52Z", By: "Alex", RecordedBy: "trusted-agent", Words: words, Source: "chat:unpinned"}
 	rec := act.Record{Act: grant, Sig: l.sign(l.key, grant.Canonical())}
 
@@ -216,6 +217,7 @@ func TestALedgerWithoutAPinReadsAsCorpus1(t *testing.T) {
 	l.git(worker, "checkout", "-q", "--orphan", "unpinned")
 	l.git(worker, "rm", "-rqf", ".")
 	l.write(filepath.Join(worker, "README.md"), "a ledger with no pin\n")
+	l.write(filepath.Join(worker, act.LedgerPath), string(act.LedgerRecord{Ledger: self, Sig: l.sign(l.key, self.Canonical())}.File()))
 	l.write(filepath.Join(worker, filepath.FromSlash(grant.Path())), string(rec.File()))
 	l.git(worker, "add", "-A")
 	l.git(worker, "commit", "-q", "-m", "a ledger with no pin")

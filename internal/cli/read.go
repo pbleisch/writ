@@ -171,16 +171,29 @@ func (a *app) asideBy(r act.AsideRecord, indent string) {
 	a.printf("%s  words: %q\n%s  source: %s\n", indent, r.Aside.Words, indent, r.Aside.Source)
 }
 
-// leftOut lists records the signer rules leave out, and those signed by a
-// retired key outside its record set. They fail nothing but verify, so they
-// are shown, never counted.
+// leftOut lists records the signer rules leave out, those signed by a
+// retired key outside its record set, and those from another ledger. They
+// fail nothing but verify, so they are shown, never counted.
 func (a *app) leftOut(out []ledger.LeftOut) {
-	if len(out) == 0 {
-		return
-	}
-	a.printf("\n%d record%s left out by the signer list or rules, counting for nothing here:\n", len(out), plural(len(out), "", "s"))
+	var trust, foreign []ledger.LeftOut
 	for _, o := range out {
-		a.printf("  %s\n", o)
+		if o.Foreign {
+			foreign = append(foreign, o)
+		} else {
+			trust = append(trust, o)
+		}
+	}
+	for _, list := range []struct {
+		out  []ledger.LeftOut
+		head string
+	}{{trust, "left out by the signer list or rules"}, {foreign, "from another ledger"}} {
+		if len(list.out) == 0 {
+			continue
+		}
+		a.printf("\n%d record%s %s, counting for nothing here:\n", len(list.out), plural(len(list.out), "", "s"), list.head)
+		for _, o := range list.out {
+			a.printf("  %s\n", o)
+		}
 	}
 }
 
@@ -260,9 +273,10 @@ func (a *app) statusJSON(v statusView, code int) error {
 		Grants     []*jsonAct `json:"grants,omitempty"`
 	}
 	type problem struct {
-		Path   string `json:"path,omitempty"`
-		Entry  string `json:"entry,omitempty"`
-		Detail string `json:"detail"`
+		Path    string `json:"path,omitempty"`
+		Entry   string `json:"entry,omitempty"`
+		Detail  string `json:"detail"`
+		Foreign bool   `json:"foreign,omitempty"`
 	}
 	type setAside struct {
 		Path  string    `json:"path"`
@@ -290,7 +304,7 @@ func (a *app) statusJSON(v statusView, code int) error {
 	}{
 		Schema:  "writ/status/v2",
 		Exit:    code,
-		Ledger:  map[string]any{"ref": v.l.Ref.Name, "tip": v.l.Ref.Tip, "acts": len(v.l.Records), "asides": len(v.l.Asides)},
+		Ledger:  map[string]any{"ref": v.l.Ref.Name, "tip": v.l.Ref.Tip, "id": v.l.ID(), "acts": len(v.l.Records), "asides": len(v.l.Asides)},
 		Binder:  binderDoc{Pin: v.binder.String(), At: v.commit, Problems: v.listing.Problems},
 		Signers: v.trust.Signers != nil,
 		Rules:   v.trust.Rules != nil,
@@ -314,7 +328,7 @@ func (a *app) statusJSON(v statusView, code int) error {
 		doc.Aside = append(doc.Aside, setAside{Path: x.Path, Entry: x.Entry, What: x.What, Was: x.Was, By: toJSONAside(x.By)})
 	}
 	for _, o := range v.l.LeftOut {
-		doc.LeftOut = append(doc.LeftOut, problem{Path: o.Path, Entry: o.Entry, Detail: o.Detail})
+		doc.LeftOut = append(doc.LeftOut, problem{Path: o.Path, Entry: o.Entry, Detail: o.Detail, Foreign: o.Foreign})
 	}
 	for _, p := range v.l.Problems {
 		doc.Probs = append(doc.Probs, problem{Path: p.Path, Detail: p.Detail})
@@ -582,7 +596,7 @@ func (a *app) verify(args []string) error {
 		}
 		witnessed = fmt.Sprintf("updated the file witness %s to the %d files at %s", o.witness, len(tip), short(l.Ref.Tip))
 	}
-	also := []string{"binder " + l.Binder().String() + pinNote(l)}
+	also := []string{"binder " + l.Binder().String() + pinNote(l), ledgerNote(l)}
 	if since != "" {
 		also = append(also, "contains "+short(since))
 	}
@@ -644,6 +658,19 @@ func (a *app) verification(rd *reader, since string) (*ledger.Ledger, ledger.Tru
 		problems = append(problems, w...)
 	}
 	return l, trust, problems, nil
+}
+
+// ledgerNote says which ledger every record verified belongs to, and how
+// many came from writ 0.2.0 and count by the ledger record's seal.
+func ledgerNote(l *ledger.Ledger) string {
+	out := "every record on ledger " + short(l.ID())
+	if l.LedgerRecord == nil {
+		return out
+	}
+	if n := len(l.LedgerRecord.Ledger.Sealed); n > 0 {
+		out += fmt.Sprintf(" (%d sealed from writ 0.2.0)", n)
+	}
+	return out
 }
 
 // pinNote says how the ledger came to read as its binder.

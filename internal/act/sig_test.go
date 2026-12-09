@@ -43,12 +43,15 @@ func TestTheEnvelopeHasOneRendering(t *testing.T) {
 		t.Fatalf("round trip changed the record: %+v", got.Sig)
 	}
 
-	p := Pin{V: PinVersion, Binder: "corpus@1", At: "2026-12-08T09:00:00Z", RecordedBy: "trusted-agent"}
+	p := Pin{V: PinVersion, Ledger: testLedger, Binder: "corpus@1", At: "2026-12-08T09:00:00Z", RecordedBy: "trusted-agent"}
 	if pin := string(PinRecord{Pin: p, Sig: s}.File()); !strings.HasSuffix(pin, want) {
 		t.Errorf("a pin's envelope is rendered otherwise:\n%s", pin)
 	}
 	if aside := string(AsideRecord{Aside: recovery(), Sig: s}.File()); !strings.HasSuffix(aside, want) {
 		t.Errorf("a set-aside's envelope is rendered otherwise:\n%s", aside)
+	}
+	if l := string(LedgerRecord{Ledger: sealing(), Sig: s}.File()); !strings.HasSuffix(l, want) {
+		t.Errorf("a ledger record's envelope is rendered otherwise:\n%s", l)
 	}
 }
 
@@ -100,58 +103,77 @@ func TestParseRefusesEveryOtherEnvelope(t *testing.T) {
 
 const goldenDir = "testdata/golden"
 
-// The golden act is a real ML-DSA-65 act, its key's public half beside it.
-// It holds this format to its bytes: it must parse, re-render to the same
-// bytes, and verify under writ-act@v1 against that key. Set
-// WRIT_WRITE_GOLDEN=1 to write a new pair after a deliberate format change.
-func TestTheGoldenActVerifies(t *testing.T) {
-	actFile := filepath.Join(goldenDir, "act-ml-dsa-65.json")
-	keyFile := filepath.Join(goldenDir, "act-ml-dsa-65.pub")
-	if os.Getenv("WRIT_WRITE_GOLDEN") == "1" {
-		writeGolden(t, actFile, keyFile)
-	}
-	data, err := os.ReadFile(actFile)
-	if err != nil {
-		t.Fatal(err)
-	}
-	pub, err := sig.ReadPublicKeyFile(keyFile)
-	if err != nil {
-		t.Fatal(err)
-	}
-	rec, err := Parse(goldenAct().Path(), data)
-	if err != nil {
-		t.Fatalf("the golden act does not parse: %v", err)
-	}
-	if rec.Sig.Alg != sig.MLDSA65 || rec.Sig.Key != pub.Fingerprint() {
-		t.Fatalf("the golden act is signed by %s %s, not its key %s", rec.Sig.Alg, rec.Sig.Key, pub.Fingerprint())
-	}
-	if err := sig.Verify(pub, Namespace, rec.Act.Canonical(), rec.Sig.Value); err != nil {
-		t.Fatalf("the golden act does not verify: %v", err)
-	}
-	if err := sig.Verify(pub, RecoverNamespace, rec.Act.Canonical(), rec.Sig.Value); err == nil {
-		t.Fatal("the golden act verifies under the recovery namespace")
-	}
-	// An ML-DSA-65 act is about 4.9 KB: the act, and a 3,309-byte signature
-	// in base64.
-	if n := len(data); n < 4600 || n > 5200 {
-		t.Errorf("the golden act is %d bytes, not about 4.9 KB", n)
+// The golden acts are real ML-DSA-65 acts, each with its key's public half
+// beside it: one of this version, naming its ledger, and one writ 0.2.0
+// wrote, version 3, naming none. They hold the format to its bytes: each must
+// parse, re-render to the same bytes, and verify under writ-act@v1 against
+// its key. Set WRIT_WRITE_GOLDEN=1 to write a new pair of this version after
+// a deliberate format change; the version 3 pair is never written again.
+func TestTheGoldenActsVerify(t *testing.T) {
+	for _, g := range []struct {
+		file string
+		act  Act
+	}{
+		{"act-v4-ml-dsa-65", goldenAct()},
+		{"act-ml-dsa-65", goldenUnboundAct()},
+	} {
+		actFile := filepath.Join(goldenDir, g.file+".json")
+		keyFile := filepath.Join(goldenDir, g.file+".pub")
+		if os.Getenv("WRIT_WRITE_GOLDEN") == "1" && g.act.Bound() {
+			writeGolden(t, g.act, actFile, keyFile)
+		}
+		data, err := os.ReadFile(actFile)
+		if err != nil {
+			t.Fatal(err)
+		}
+		pub, err := sig.ReadPublicKeyFile(keyFile)
+		if err != nil {
+			t.Fatal(err)
+		}
+		rec, err := Parse(g.act.Path(), data)
+		if err != nil {
+			t.Fatalf("the golden act %s does not parse: %v", g.file, err)
+		}
+		if rec.Act.V != g.act.V {
+			t.Fatalf("the golden act %s is version %d, not %d", g.file, rec.Act.V, g.act.V)
+		}
+		if rec.Sig.Alg != sig.MLDSA65 || rec.Sig.Key != pub.Fingerprint() {
+			t.Fatalf("the golden act %s is signed by %s %s, not its key %s", g.file, rec.Sig.Alg, rec.Sig.Key, pub.Fingerprint())
+		}
+		if err := sig.Verify(pub, Namespace, rec.Act.Canonical(), rec.Sig.Value); err != nil {
+			t.Fatalf("the golden act %s does not verify: %v", g.file, err)
+		}
+		if err := sig.Verify(pub, RecoverNamespace, rec.Act.Canonical(), rec.Sig.Value); err == nil {
+			t.Fatalf("the golden act %s verifies under the recovery namespace", g.file)
+		}
+		// An ML-DSA-65 act is about 5 KB: the act, and a 3,309-byte signature
+		// in base64.
+		if n := len(data); n < 4600 || n > 5300 {
+			t.Errorf("the golden act %s is %d bytes, not about 5 KB", g.file, n)
+		}
 	}
 }
 
-// goldenAct is the act the golden file holds.
+// goldenAct is the act the golden file of this version holds.
 func goldenAct() Act {
 	a := sample()
 	a.At = "2026-12-08T09:00:00Z"
 	return a
 }
 
-func writeGolden(t *testing.T, actFile, keyFile string) {
+// goldenUnboundAct is the act writ 0.2.0's golden file holds.
+func goldenUnboundAct() Act {
+	a := goldenAct()
+	a.V, a.Ledger = UnboundVersion, ""
+	return a
+}
+
+func writeGolden(t *testing.T, a Act, actFile, keyFile string) {
 	t.Helper()
 	k, err := sig.GenerateKey(sig.MLDSA65)
 	if err != nil {
 		t.Fatal(err)
 	}
-	a := goldenAct()
 	value, err := sig.Sign(k, Namespace, a.Canonical())
 	if err != nil {
 		t.Fatal(err)

@@ -50,6 +50,8 @@ Writer (only in the clone writ init made for its signer):
             [--binder <name>@<version>] [--branch writ] [--remote origin]
             [--base main] [--root <dir>] [--signers <file>] [--rules <file>]
             [--push-key <key>]
+            on a ledger writ 0.2.0 made, a person's writer also seals the
+            records already on it, so they count on this ledger alone
   approve   <entry> --words "<exact words>" --source <ref> [--at <commit>]
   ratify    <entry> --words "<exact words>" --source <ref> [--at <commit>]
   release   <entry> --words "<exact words>" --source <ref> [--at <commit>]

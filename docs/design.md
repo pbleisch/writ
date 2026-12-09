@@ -44,6 +44,12 @@ commit, never from a working tree or a stored status.
   any rebase, re-application or shallow fetch, so CI can verify from a depth 1
   fetch, and the writer can re-create its commits on a moved tip without
   re-signing anything.
+- **Every record names its ledger.** A signature on a record says which key
+  signed it, not where it was meant to count, so a record copied onto another
+  ledger whose signer list holds the same key would count there too. Each
+  ledger has a random id in its signed ledger record, and every act, pin and
+  set-aside signs that id; a copy names another ledger's id and counts for
+  nothing. See "The ledger record".
 - **Standing is a fold over acts, never stored.** A stored status is a cache
   that can disagree with its source. Folding grants and retires against the
   hash the content produces now means a revert restores standing without a
@@ -171,8 +177,9 @@ writer like an act:
   "pin": {
     "at": "2026-12-07T14:00:00Z",
     "binder": "corpus@1",
+    "ledger": "<64 hex: the ledger's id>",
     "recorded_by": "trusted-agent",
-    "v": 2
+    "v": 3
   },
   "sig": {
     "alg": "ml-dsa-65",
@@ -188,8 +195,10 @@ binder. init refuses a binder it cannot open itself. The latest pin (by `at`,
 then id) is in force; pins, like acts, are only ever added. A pin is signed
 under the acts' namespace, `writ-act@v1`, so a signer list that admits the
 writer's acts admits its pins; neither can stand in for the other, because a
-signature covers one record's canonical bytes and their keys differ. A ledger
-with no pin, made before pins existed, reads as pinned to `corpus@1`.
+signature covers one record's canonical bytes and their keys differ. A pin
+names its ledger as an act does, so a pin copied from another ledger pins
+nothing (see "The ledger record"). A ledger with no pin, made before pins
+existed, reads as pinned to `corpus@1`.
 
 Every reader opens the pinned binder and asks it to describe itself, and
 refuses (exit 2, no result) when it is missing or answers to another name or
@@ -285,9 +294,10 @@ One act per file, `acts/<year>/<id>.json`, on the orphan branch `writ`:
     "entry": "deliverable:feeder-step-one",
     "hash": "sha256:<64 hex>",
     "kind": "grant",
+    "ledger": "<64 hex: the ledger's id>",
     "recorded_by": "trusted-agent",
     "source": "chat:2026-12-07-step-one-approval",
-    "v": 3,
+    "v": 4,
     "verb": "approve",
     "words": "yes, approve step 1 as written"
   },
@@ -307,8 +317,12 @@ One act per file, `acts/<year>/<id>.json`, on the orphan branch `writ`:
 - A reader names an entry's state in the words of the verb its grant was made
   with: approved and edited since approval, or ratified and edited since
   ratification. An entry no act names reads not granted.
-- The act is version 3, the version writ 0.2 writes and the only one it
-  reads. Versions 1 and 2, signed by writ 0.1 with SSH signatures, are
+- `ledger` is the id of the ledger the act was recorded on, from its ledger
+  record. An act naming another counts for nothing here (see "The ledger
+  record").
+- The act is version 4, the version writ writes. Version 3, which writ 0.2.0
+  wrote, names no ledger: it is read, and counts only where the ledger record
+  seals it. Versions 1 and 2, signed by writ 0.1 with SSH signatures, are
   problems (exit 4), named as writ 0.1's.
 - The signed bytes are the act in canonical JSON: keys sorted, no whitespace,
   RFC 8785 string escaping. The signature is over those bytes, under the
@@ -322,6 +336,98 @@ One act per file, `acts/<year>/<id>.json`, on the orphan branch `writ`:
   `source`. A tool's act carries `tool`, `result`, `report` and `source` in
   their place (see "Several vouchers").
 
+## The ledger record
+
+A signature proves which key signed a record, and nothing in an act of writ
+0.2.0 said which ledger it was signed for. Two ledgers whose signer lists hold
+one key, as when one trusted agent records for several repositories, would
+each count the other's acts: an approval copied from one onto the other's
+branch granted there, a release ended grants there, and a pin changed its
+binder. The copy only adds a file, so the history checks pass it.
+
+Each ledger has a ledger record at the fixed path `ledger.json`, signed under
+the acts' namespace by the person's writer that made the ledger:
+
+```json
+{
+  "ledger": {
+    "at": "2026-12-07T14:00:00Z",
+    "id": "<64 hex: 32 random bytes>",
+    "recorded_by": "trusted-agent",
+    "sealed": [],
+    "v": 1
+  },
+  "sig": {"alg": "ml-dsa-65", "key": "sha256:<64 hex>", "value": "..."}
+}
+```
+
+- `id` is drawn at random when the record is made, so no two ledgers share
+  one, whatever repository, fork or signer list they have. Every act, pin and
+  set-aside names it in `ledger`, inside the bytes it signs.
+- The path is fixed, so a branch holds one ledger record. Another, a second
+  writer's or one copied in, could only replace it: a writer's sync refuses a
+  forge commit that changes it, `verify` refuses a history that does, and a
+  gate's witness refuses a tip that holds other bytes there.
+- A reader counts it as it counts a pin: it decides which ledger every other
+  record belongs to, as a pin decides how every entry is hashed. Its key must
+  be on the signer list for its `recorded_by`, and under rules that principal
+  must be one who may pin. The recovery key never sets the counted ledger
+  record aside.
+- `sealed` lists records writ 0.2.0 made, as below; a ledger made with its
+  record seals nothing.
+
+Every reader, at any depth, sorts each act, pin and set-aside by it. A record
+whose `ledger` is this ledger's id is read as before. One naming another id is
+from another ledger, whoever signed it: `status`, `check` and `why` leave it
+out, list it under "from another ledger" and count it for nothing, so a gate
+keeps answering from the ledger's own records; `verify` reports it as a
+problem. A forgery stays a problem whichever ledger it names. A ledger with no
+ledger record, or one whose record the reader does not count, fails
+verification for every reader (exit 4): no record on it could be told from a
+copy.
+
+### Sealing a ledger writ 0.2.0 made
+
+writ 0.2.0's records (act version 3, pin version 2, set-aside version 2) name
+no ledger. A person's writer seals such a ledger by running `writ init` again:
+it writes the ledger record with `sealed` listing the path of every record on
+the tip, sorted, and pushes it. A record of those versions counts only where
+the ledger record seals it, so the records the ledger held keep counting there
+and on no other ledger, and one copied in after the seal counts nowhere. A
+sealed path the tip lacks is a problem, as a record a retired key's set names
+is.
+
+The seal trusts the tip it lists, as seeding a witness does. To keep out an
+act copied in before it, init refuses to seal an act whose `at_commit` is
+neither in its clone nor fetchable from the forge by id: it was recorded
+against another repository. init names each such act; it counts for nothing,
+and `verify` reports it until the recovery key sets it aside. A copy from a
+ledger of a fork, which shares the corpus's commits, passes that test; the
+README tells the person to read the entries before sealing when one may have
+been copied in. If two writers seal at once, the one whose push loses drops
+its own record and takes the other's.
+
+writ 0.2.0 gives no result (exit 4) on a sealed ledger, because it reads no
+`ledger.json`, and this writ gives none on an unsealed one, so a gate is never
+passed by a version that cannot tell a copy.
+
+### Why the id is in the record
+
+Other ways to tell a copy were weighed and left:
+
+- **Checking `at_commit`** at every read, that it is a commit of the corpus or
+  an ancestor of its branch. A depth 1 gate holds neither the corpus history
+  nor the commits a pull request's acts name, and two ledgers of forks share
+  commits. It is used once, when sealing, where the writer holds the history.
+- **A namespace per ledger**, the id in the signature's context string rather
+  than in the record. It binds as well, but a recovery key's signer-list line
+  would have to name every ledger's namespace, and a record would no longer
+  say which ledger it belongs to: a copy would read as a bad signature, a
+  problem at every gate, never as a record from another ledger.
+- **A principal per ledger** on the signer lists. That is configuration every
+  operator must get right, and it fails open: one key listed for two ledgers
+  under one name brings the copy back.
+
 ## Signing
 
 writ signs every record itself, in process, and verifies each signature
@@ -330,7 +436,8 @@ before it commits anything. Nothing outside the binary signs: no
 
 ### The envelope
 
-Every act, pin and set-aside carries one signature, in writ's envelope:
+Every act, pin, set-aside and ledger record carries one signature, in writ's
+envelope:
 
 ```json
 "sig": {"alg": "ml-dsa-65", "key": "sha256:<64 hex>", "value": "<base64>"}
@@ -356,7 +463,8 @@ does not know, or a value of the wrong size is a problem (exit 4). So is a
 ### Namespaces
 
 A signature is made under a namespace, which is the FIPS 204 or FIPS 205
-context string: `writ-act@v1` for acts, pins and own set-asides, and
+context string: `writ-act@v1` for acts, pins, ledger records and own
+set-asides, and
 `writ-recover@v1` for recovery set-asides. A signature made under one never
 verifies under the other, so no act can stand for a recovery record. The
 signer list's `namespaces="..."` option limits which a key may sign under.
@@ -439,8 +547,9 @@ than a day past its own clock, naming the act that dates the ledger that far
 ahead: one act dated far in the future, whether by a wrong clock or planted,
 would otherwise carry every later act with it, and past 9999-12-31T23:59:59Z
 out of the format. A reader folds only the acts it counts (see "Several
-vouchers"), and never an act set aside (see "Setting aside"), which dates
-nothing either.
+vouchers"), never an act set aside (see "Setting aside") and never an act from
+another ledger (see "The ledger record"); neither of those dates anything
+either.
 
 ## Trust
 
@@ -451,7 +560,9 @@ an act in their name.
 
 The readers' signer list, with its signer rules when it has them, is the root
 of trust; CI is a convenience. Signatures prove which key wrote an act or a
-pin. The forge's protected branch (an allowlist of the writers' deploy keys,
+pin, and the ledger id each names proves which ledger it was written for, so a
+record copied from another ledger that trusts the same key counts for nothing
+(see "The ledger record"). The forge's protected branch (an allowlist of the writers' deploy keys,
 no force push) is what stops other credentials writing. Readers check that
 every commit only adds files, and with `--since` that a tip verified before is
 still contained: a value the ledger has held is never unreachable (kept
@@ -724,12 +835,13 @@ field the provenance rule exists to protect. A tool's act carries instead:
     "entry": "scan:9f3c2e1",
     "hash": "sha256:<64 hex>",
     "kind": "grant",
+    "ledger": "<64 hex: the ledger's id>",
     "recorded_by": "scanner",
     "report": "sha256:<64 hex>",
     "result": "clean: 0 findings at HIGH or above",
     "source": "ci:scans/9f3c2e1.json",
     "tool": "trivy 0.58.1",
-    "v": 3,
+    "v": 4,
     "verb": "ratify"
   },
   "sig": {"alg": "ml-dsa-65", "key": "sha256:<64 hex>", "value": "..."}
@@ -775,7 +887,7 @@ its own deploy key; the forge's push allowlist names each deploy key. Writers
 already re-create their unpublished acts on a moved tip, so two of them
 writing at once lose nothing, and each stamps its acts after every act it has
 seen, those its own rules leave out included, so a gate that counts them
-folds its act after them. Acts from two writers in one second fold by id.
+folds its act after them. An act from another ledger dates nothing. Acts from two writers in one second fold by id.
 
 A writer reads the ledger as a reader with its configured signer list and
 rules does, and refuses to record onto one that fails it. So once a tool
@@ -803,11 +915,12 @@ hold conflicting bytes is restored by the procedure below.
     "at": "2026-12-08T09:00:00Z",
     "authority": "recovery",
     "by": "Alex",
+    "ledger": "<64 hex: the ledger's id>",
     "recorded_by": "ledger-recovery",
     "source": "incident:2026-12-08-forged-act",
     "target": "acts/2026/dc6c73210a52715c10b765b8b923c5f9228adf09336f31db02b1d539fa99f539.json",
     "target_sha256": "sha256:<64 hex: the SHA-256 of the target file's bytes>",
-    "v": 2,
+    "v": 3,
     "words": "this act was forged with the worker's key; Alex never approved 0003"
   },
   "sig": {
@@ -850,8 +963,8 @@ stamps it from its clock.
   A line with no `namespaces=` option, which lists a key for any namespace,
   does not qualify, so a writer's key listed plainly never gains the power,
   and a careless edit of the list grants less rather than more. Its target may be any file on the tip but a counted pin, which would
-  change how every entry is hashed, or a counted set-aside, which is never
-  undone: a broken or forged file, a stray file, another signer's act, a
+  change how every entry is hashed, the counted ledger record, which says
+  which ledger this is, or a counted set-aside, which is never undone: a broken or forged file, a stray file, another signer's act, a
   release (which restores the grants it ended), or a set-aside that is itself
   a problem. Whether the owner's writer may also clear problem files is a
   setting of the signer list, not of writ: listing the owner's key with both
@@ -931,10 +1044,11 @@ run `writ recover`.
 
 ### Compatibility
 
-A set-aside is version 2, signed in writ's envelope; version 1, signed by
-writ 0.1 with an SSH signature, is not read. writ 0.1.0 gives no result (exit
-4) on a 0.2 ledger, set-asides or none, never a pass, because it reads none
-of its records. `status --json` keeps its schema name and has the `set_aside`
+A set-aside is version 3, naming its ledger as an act does. Version 2, which
+writ 0.2.0 wrote, names none and counts only where the ledger record seals it;
+version 1, signed by writ 0.1 with an SSH signature, is not read. writ 0.1.0
+gives no result (exit 4) on a 0.2 ledger, set-asides or none, never a pass,
+because it reads none of its records. `status --json` keeps its schema name and has the `set_aside`
 list and `ledger.asides`.
 
 ## Retiring a key
@@ -1011,7 +1125,8 @@ the ledger, with the signer list that still lists the key. It verifies the
 ledger as `verify` does with the same trust, history, `--since` and
 `--witness` checks, and lists nothing from a tip that fails (exit 4). It refuses
 a list that already retires the key, and a key the list does not hold (exit
-2). It lists every act, pin and set-aside on the tip signed with the key, read
+2). It lists every act, pin and set-aside on the tip signed with the key, and
+the ledger record if the key signed it, read
 before anything is sorted out, so a record already set aside is listed too; it
 counts for nothing either way. `--out` writes a file that must not exist yet;
 without it the set goes to stdout. It prints the signer-list line, or lines,
@@ -1104,7 +1219,8 @@ restores the protection:
 
 Before a writer takes any commit from the forge, a fast-forward included,
 it reads each commit it lacks against that commit's parents. One that
-changes or removes a record (an act, a pin or a set-aside) is refused with
+changes or removes a record (an act, a pin, a set-aside or the ledger record)
+is refused with
 exit 4, naming the path and the commit, and the clone stays at its own tip.
 So a file changed in a commit on top of the tip leaves every writer clone at
 T, its branch tip. A clone that holds the change anyway, because it took it
@@ -1175,6 +1291,27 @@ retirement:
 - `retire-key` lists nothing from a tip that fails verification, and writ
   v0.1.0 refuses a 0.2 signer list (exit 2), retired lines or none.
 
+`transplant_test.go` holds writ to the ledger binding, with two lab ledgers
+that trust one key, each made by its writer:
+
+- An approval copied from one ledger onto the other grants nothing there:
+  `check` exits 10 and lists it as from another ledger, `verify` exits 4,
+  `status` and `why` list it, a depth 1 gate refuses it alike, and both
+  ledgers' own approvals still count.
+- A copied release ends nothing, and a copied pin pins nothing.
+- A ledger record copied over the ledger's own is refused by the writer's
+  sync, by `verify` and by a witnessed gate.
+- A ledger writ 0.2.0 made, with an act copied in from another 0.2.0 ledger,
+  gives no result until a person's writer seals it. The seal leaves the copy
+  out, naming it, and keeps every approval the ledger made, at depth 1 too;
+  `verify` reports the copy until the recovery key sets it aside; a 0.2.0
+  gate and writer give no result on the sealed ledger; an act copied after
+  the seal counts for nothing; and two writers sealing at once end with one
+  ledger record.
+
+The sealing tests build writ 0.2.0 from the repository's tag, and skip
+without it.
+
 `algchange_test.go` runs the README's "Changing signature type" end to end,
 a writer moving from ML-DSA-65 to SLH-DSA-SHA2-128s and the recovery key
 moving back: every old approval still counts after the move, an act the old
@@ -1200,7 +1337,9 @@ writer clone's tip, after its old witness refuses a stale one.
 ## Not in this version
 
 Migrating a kept ledger or a writ 0.1 ledger (a 0.1 ledger is reset; see the
-README, "Moving from 0.1"), the forge's branch protection, an external signer
+README, "Moving from 0.1"), a gate setting naming the ledger id it expects,
+which would let a depth 1 gate without a witness refuse a replaced ledger
+record, the forge's branch protection, an external signer
 for keys held in hardware, and the tooling that keeps captures of the
 person's words for `--sources`. Checks
 2 and 4's capture half need those and are set up where writ is deployed.

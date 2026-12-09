@@ -82,7 +82,8 @@ func (a *app) init(args []string) error {
 	if res.Created {
 		verb = "created the"
 	}
-	a.printf("writer clone %s: %s %s branch on %s at %s\n", o.Dir, verb, w.Cfg.Branch, w.Cfg.Remote, short(res.Tip))
+	a.printf("writer clone %s: %s %s branch on %s at %s, ledger %s\n", o.Dir, verb, w.Cfg.Branch, w.Cfg.Remote, short(res.Tip), short(res.Ledger))
+	a.reportSeal(res.Seal)
 	pinned := "binder " + res.Binder.String() + " pinned"
 	if res.Repinned {
 		pinned = "pinned binder " + res.Binder.String() + " (a grant made under another binder now reads as edited since its grant)"
@@ -97,6 +98,23 @@ func (a *app) init(args []string) error {
 	}
 	a.printf("acts are by %s, recorded and signed by %s\n", who, w.Cfg.As)
 	return nil
+}
+
+// reportSeal says what sealing a ledger writ 0.2.0 made did, and warns of
+// each act left unsealed.
+func (a *app) reportSeal(s *ledger.Seal) {
+	switch {
+	case s == nil:
+		return
+	case s.Adopted:
+		a.printf("another writer sealed the ledger first; took its ledger record\n")
+		return
+	}
+	n := len(s.Sealed)
+	a.printf("sealed the ledger: its record seals the %d record%s writ 0.2.0 made on it, which count here and on no other ledger\n", n, plural(n, "", "s"))
+	for _, p := range s.Unsealed {
+		a.warnf("did not seal %s: %s; it counts for nothing, and verify reports it until the recovery key sets it aside\n", p.Path, p.Detail)
+	}
 }
 
 func (a *app) sync(args []string) error {
@@ -222,7 +240,7 @@ func (a *app) record(verb string, args []string) error {
 	if len(l.Problems) > 0 {
 		return exit(ExitInvalid, "refusing to record onto a ledger that fails verification: %s", l.Problems[0])
 	}
-	seen = withoutSetAside(seen, l)
+	seen = notDating(seen, l)
 	rd := &reader{app: a, cfg: w.Cfg}
 	b, err := rd.binder(l.Binder())
 	if err != nil {
@@ -243,7 +261,7 @@ func (a *app) record(verb string, args []string) error {
 	s := ledger.Of(id, it, l.For(id), b.ID)
 
 	a1 := act.Act{
-		V: act.Version, Verb: verb, Entry: id, AtCommit: commit, By: w.Cfg.By, RecordedBy: w.Cfg.As,
+		V: act.Version, Ledger: l.ID(), Verb: verb, Entry: id, AtCommit: commit, By: w.Cfg.By, RecordedBy: w.Cfg.As,
 		Words: words, Source: source,
 	}
 	if tool {
@@ -333,9 +351,12 @@ func sign(cfg *ledger.Config, a act.Act, trust ledger.Trust) (act.Record, error)
 	return rec, nil
 }
 
-// withoutSetAside drops from recs the acts the ledger's set-asides take out.
-func withoutSetAside(recs []act.Record, l *ledger.Ledger) []act.Record {
+// notDating drops from recs the acts that date nothing: those the ledger's
+// set-asides take out, and those from another ledger, which count on no gate
+// of this one.
+func notDating(recs []act.Record, l *ledger.Ledger) []act.Record {
 	return slices.DeleteFunc(recs, func(r act.Record) bool {
-		return slices.ContainsFunc(l.SetAside, func(s ledger.SetAside) bool { return s.Path == r.Act.Path() })
+		return slices.ContainsFunc(l.SetAside, func(s ledger.SetAside) bool { return s.Path == r.Act.Path() }) ||
+			slices.ContainsFunc(l.LeftOut, func(o ledger.LeftOut) bool { return o.Foreign && o.Path == r.Act.Path() })
 	})
 }

@@ -17,6 +17,11 @@ import (
 // its record set holding paths.
 func (w *asideWorld) retiring(key string, paths ...string) *signers.Signers {
 	w.t.Helper()
+	if key == w.owner {
+		// It signed the ledger record, which writ retire-key lists with the
+		// rest of what it signed.
+		paths = append(paths, act.LedgerPath)
+	}
 	k, err := os.ReadFile(key + ".pub")
 	if err != nil {
 		w.t.Fatal(err)
@@ -157,7 +162,7 @@ func TestARetiredRecoveryKeyNoLongerSetsAside(t *testing.T) {
 // before anything is sorted out, so a record set aside is listed too.
 func TestSignedByListsEveryRecordOfAKey(t *testing.T) {
 	w := newAsideWorld(t)
-	p := act.Pin{V: act.PinVersion, Binder: "corpus@1", At: "2026-12-06T00:00:00Z", RecordedBy: "trusted-agent"}
+	p := act.Pin{V: act.PinVersion, Ledger: w.id, Binder: "corpus@1", At: "2026-12-06T00:00:00Z", RecordedBy: "trusted-agent"}
 	w.l.Pins = append(w.l.Pins, act.PinRecord{Pin: p, Sig: w.sign(w.owner, act.Namespace, p.Canonical())})
 	grant := w.act("deliverable:a", act.Approve, "trusted-agent", w.owner)
 	w.act("deliverable:b", act.Approve, "scanner", w.scanner)
@@ -167,7 +172,7 @@ func TestSignedByListsEveryRecordOfAKey(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := []string{grant, own, p.Path()}
+	want := []string{grant, own, p.Path(), act.LedgerPath}
 	slices.Sort(want)
 	if got := w.l.SignedBy(pub); !slices.Equal(got, want) {
 		t.Errorf("SignedBy = %v, want %v", got, want)

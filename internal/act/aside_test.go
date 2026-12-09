@@ -10,6 +10,7 @@ import (
 func recovery() Aside {
 	return Aside{
 		V:            AsideVersion,
+		Ledger:       testLedger,
 		Authority:    Recovery,
 		Target:       "acts/2026/" + strings.Repeat("dc", 32) + ".json",
 		TargetSHA256: "sha256:" + strings.Repeat("ab", 32),
@@ -26,9 +27,9 @@ func recovery() Aside {
 // the person and their words.
 func TestASetAsidesBytesAreFixed(t *testing.T) {
 	a := recovery()
-	want := `{"at":"2026-12-08T09:00:00Z","authority":"recovery","by":"Alex","recorded_by":"ledger-recovery",` +
+	want := `{"at":"2026-12-08T09:00:00Z","authority":"recovery","by":"Alex","ledger":"` + testLedger + `","recorded_by":"ledger-recovery",` +
 		`"source":"incident:2026-12-08-forged-act","target":"` + a.Target + `","target_sha256":"` + a.TargetSHA256 + `",` +
-		`"v":2,"words":"this act was forged with the worker's key"}`
+		`"v":3,"words":"this act was forged with the worker's key"}`
 	if got := string(a.Canonical()); got != want {
 		t.Fatalf("canonical bytes\n got %s\nwant %s", got, want)
 	}
@@ -42,14 +43,28 @@ func TestASetAsidesBytesAreFixed(t *testing.T) {
 	tool := recovery()
 	tool.Authority, tool.By, tool.Words = Own, "", ""
 	tool.Tool, tool.Result, tool.Report, tool.RecordedBy = "trivy 0.58.1", "the scan was of the wrong commit", "sha256:"+strings.Repeat("01", 32), "scanner"
-	want = `{"at":"2026-12-08T09:00:00Z","authority":"own","recorded_by":"scanner","report":"` + tool.Report + `",` +
+	want = `{"at":"2026-12-08T09:00:00Z","authority":"own","ledger":"` + testLedger + `","recorded_by":"scanner","report":"` + tool.Report + `",` +
 		`"result":"the scan was of the wrong commit","source":"incident:2026-12-08-forged-act","target":"` + tool.Target + `",` +
-		`"target_sha256":"` + tool.TargetSHA256 + `","tool":"trivy 0.58.1","v":2}`
+		`"target_sha256":"` + tool.TargetSHA256 + `","tool":"trivy 0.58.1","v":3}`
 	if got := string(tool.Canonical()); got != want {
 		t.Fatalf("a tool's canonical bytes\n got %s\nwant %s", got, want)
 	}
 	if tool.Namespace() != Namespace {
 		t.Errorf("a set-aside by its own authority is signed under %s, not the acts' namespace", tool.Namespace())
+	}
+
+	// A set-aside writ 0.2.0 wrote, version 2, names no ledger, and its bytes
+	// are still exactly the ones it signed.
+	old := recovery()
+	old.V, old.Ledger = AsideUnboundVersion, ""
+	want = `{"at":"2026-12-08T09:00:00Z","authority":"recovery","by":"Alex","recorded_by":"ledger-recovery",` +
+		`"source":"incident:2026-12-08-forged-act","target":"` + a.Target + `","target_sha256":"` + a.TargetSHA256 + `",` +
+		`"v":2,"words":"this act was forged with the worker's key"}`
+	if got := string(old.Canonical()); got != want {
+		t.Fatalf("version 2 bytes\n got %s\nwant %s", got, want)
+	}
+	if old.Bound() || !a.Bound() {
+		t.Error("Bound does not tell a set-aside that names its ledger from one that names none")
 	}
 }
 
@@ -60,6 +75,10 @@ func TestASetAsideFileRoundTripsAndNothingElseParses(t *testing.T) {
 		t := recovery()
 		t.Authority, t.By, t.Words, t.RecordedBy = Own, "", "", "scanner"
 		t.Tool, t.Result, t.Report = "trivy 0.58.1", "wrong commit", "sha256:"+strings.Repeat("01", 32)
+		return t
+	}(), func() Aside {
+		t := recovery()
+		t.V, t.Ledger = AsideUnboundVersion, ""
 		return t
 	}()} {
 		r := AsideRecord{Aside: a, Sig: fakeSig()}
@@ -72,7 +91,7 @@ func TestASetAsideFileRoundTripsAndNothingElseParses(t *testing.T) {
 		}
 		for name, data := range map[string]string{
 			"re-indented":  strings.ReplaceAll(string(r.File()), "    ", "  "),
-			"an extra key": strings.Replace(string(r.File()), `"v": 2`, `"v": 2, "x": 1`, 1),
+			"an extra key": strings.Replace(string(r.File()), `"v": `, `"x": 1, "v": `, 1),
 		} {
 			if _, err := ParseAside(a.Path(), []byte(data)); err == nil {
 				t.Errorf("%s parsed", name)
@@ -86,22 +105,24 @@ func TestASetAsideFileRoundTripsAndNothingElseParses(t *testing.T) {
 
 func TestValidateRefusesWhatASetAsideCannotSay(t *testing.T) {
 	for name, mutate := range map[string]func(*Aside){
-		"version 1":                func(a *Aside) { a.V = 1 },
-		"a later version":          func(a *Aside) { a.V = 3 },
-		"no authority":             func(a *Aside) { a.Authority = "" },
-		"an unknown authority":     func(a *Aside) { a.Authority = "admin" },
-		"no target":                func(a *Aside) { a.Target = "" },
-		"a target climbing out":    func(a *Aside) { a.Target = "acts/../../etc/passwd" },
-		"an absolute target":       func(a *Aside) { a.Target = "/acts/x.json" },
-		"a target with a newline":  func(a *Aside) { a.Target = "acts/x\n.json" },
-		"a short digest":           func(a *Aside) { a.TargetSHA256 = "sha256:abc" },
-		"a digest without sha256:": func(a *Aside) { a.TargetSHA256 = strings.Repeat("ab", 32) },
-		"a local time":             func(a *Aside) { a.At = "2026-12-08T09:00:00+01:00" },
-		"no words":                 func(a *Aside) { a.Words = " " },
-		"no person":                func(a *Aside) { a.By = "" },
-		"no source":                func(a *Aside) { a.Source = "" },
-		"a pattern principal":      func(a *Aside) { a.RecordedBy = "ledger-*" },
-		"a person's with a result": func(a *Aside) { a.Result = "clean" },
+		"version 1":                 func(a *Aside) { a.V = 1 },
+		"a later version":           func(a *Aside) { a.V = 4 },
+		"no ledger":                 func(a *Aside) { a.Ledger = "" },
+		"version 2 naming a ledger": func(a *Aside) { a.V = AsideUnboundVersion },
+		"no authority":              func(a *Aside) { a.Authority = "" },
+		"an unknown authority":      func(a *Aside) { a.Authority = "admin" },
+		"no target":                 func(a *Aside) { a.Target = "" },
+		"a target climbing out":     func(a *Aside) { a.Target = "acts/../../etc/passwd" },
+		"an absolute target":        func(a *Aside) { a.Target = "/acts/x.json" },
+		"a target with a newline":   func(a *Aside) { a.Target = "acts/x\n.json" },
+		"a short digest":            func(a *Aside) { a.TargetSHA256 = "sha256:abc" },
+		"a digest without sha256:":  func(a *Aside) { a.TargetSHA256 = strings.Repeat("ab", 32) },
+		"a local time":              func(a *Aside) { a.At = "2026-12-08T09:00:00+01:00" },
+		"no words":                  func(a *Aside) { a.Words = " " },
+		"no person":                 func(a *Aside) { a.By = "" },
+		"no source":                 func(a *Aside) { a.Source = "" },
+		"a pattern principal":       func(a *Aside) { a.RecordedBy = "ledger-*" },
+		"a person's with a result":  func(a *Aside) { a.Result = "clean" },
 		"a recovery by a tool": func(a *Aside) {
 			a.By, a.Words, a.Tool, a.Result, a.Report = "", "", "trivy", "x", "sha256:"+strings.Repeat("01", 32)
 		},
@@ -142,7 +163,7 @@ func TestDescribeSaysWhatAFileAppearsToBe(t *testing.T) {
 	if what, _ := Describe(g.Path(), Record{Act: g, Sig: fakeSig()}.File()); what != "an approval of deliverable:feeder-step-one by Alex, recorded by trusted-agent" || IsRelease(what) {
 		t.Errorf("an approval reads %q", what)
 	}
-	p := Pin{V: PinVersion, Binder: "corpus@1", At: "2026-12-08T09:00:00Z", RecordedBy: "trusted-agent"}
+	p := Pin{V: PinVersion, Ledger: testLedger, Binder: "corpus@1", At: "2026-12-08T09:00:00Z", RecordedBy: "trusted-agent"}
 	if what, _ := Describe(p.Path(), PinRecord{Pin: p, Sig: fakeSig()}.File()); what != "a pin of binder corpus@1, recorded by trusted-agent" {
 		t.Errorf("a pin reads %q", what)
 	}

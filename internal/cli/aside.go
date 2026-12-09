@@ -95,7 +95,7 @@ func (a *app) setAsideOwn(args []string) error {
 	target := before.Records[i].Act
 
 	at, _ := ledger.Stamp(now(), nil)
-	s := act.Aside{V: act.AsideVersion, Authority: act.Own, Target: path, TargetSHA256: act.FileSHA256(data),
+	s := act.Aside{V: act.AsideVersion, Ledger: before.ID(), Authority: act.Own, Target: path, TargetSHA256: act.FileSHA256(data),
 		At: at, By: w.Cfg.By, RecordedBy: w.Cfg.As, Words: words, Source: source}
 	if tool {
 		s.By, s.Words, s.Tool, s.Result, s.Report = "", "", w.Cfg.Tool, result, digest
@@ -190,6 +190,14 @@ func (a *app) recoverSetAside(args []string) error {
 	}
 	before := raw.Clone()
 	before.Admit(trust)
+	if before.ID() == "" {
+		// A set-aside names its ledger, and nothing here says which that is.
+		for _, p := range before.Problems {
+			if p.Path == act.LedgerPath {
+				return exit(ExitRefused, "refusing to recover: the ledger record does not count here, so a set-aside could not name its ledger: %s", p)
+			}
+		}
+	}
 	path, data, err := locate(w.Repo, pre.Tip, pos[0])
 	if err != nil {
 		return err
@@ -201,7 +209,7 @@ func (a *app) recoverSetAside(args []string) error {
 	}
 
 	at, _ := ledger.Stamp(now(), nil)
-	s := act.Aside{V: act.AsideVersion, Authority: act.Recovery, Target: path, TargetSHA256: act.FileSHA256(data),
+	s := act.Aside{V: act.AsideVersion, Ledger: before.ID(), Authority: act.Recovery, Target: path, TargetSHA256: act.FileSHA256(data),
 		At: at, By: by, RecordedBy: as, Words: words, Source: source}
 	if err := s.Validate(); err != nil {
 		return exit(ExitRefused, "refusing to recover: %v", err)

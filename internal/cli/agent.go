@@ -106,7 +106,9 @@ READING
   them an act outside the gate's trust is left out and listed, and changes
   nothing; verify reports it as a problem. A key the signer list retires
   (retired="<file>") counts only for the records that file names; any
-  other record it signs is left out the same way.
+  other record it signs is left out the same way. So is a record from
+  another ledger, whoever signed it: every record names the ledger it was
+  recorded on, and counts on no other.
   Reader flags: --root <dir>, --branch writ, --remote origin, --ledger <rev>.
   A reader needs the ledger branch fetched:
     git fetch origin refs/heads/writ:refs/heads/writ
@@ -128,7 +130,8 @@ EXIT CODES
       removes an act, a rewind, a file the gate's witness lists that the tip
       lacks or changed, words not in their source, a tool's act read without
       --rules, every pin left out by the rules, a record a retired key's
-      record set names that the ledger lacks, a signature envelope that is
+      record set names that the ledger lacks, a ledger writ 0.2.0 made that
+      no writer has sealed yet (no ledger record), a signature envelope that is
       malformed or names an algorithm this writ does not know, a record writ
       0.1 wrote; for verify, any record left out), or a write found it so. Stop and report it to the person,
       with the problem lines writ printed; trust no standing from this

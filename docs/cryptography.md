@@ -8,9 +8,9 @@ It does not encrypt.
 
 | Use | Algorithm | Standard | Key or format | Library |
 |---|---|---|---|---|
-| Writer signatures: acts, pins and a signer's own set-asides | ML-DSA-65, hedged (randomized) | FIPS 204 | Private key: PKCS#8 PEM, RFC 9881 seed-only form. Public key: X.509 SubjectPublicKeyInfo (SPKI), RFC 9881 | Go 1.27 standard library, `crypto/mldsa` and `crypto/x509` |
+| Writer signatures: acts, pins, ledger records and a signer's own set-asides | ML-DSA-65, hedged (randomized) | FIPS 204 | Private key: PKCS#8 PEM, RFC 9881 seed-only form. Public key: X.509 SubjectPublicKeyInfo (SPKI), RFC 9881 | Go 1.27 standard library, `crypto/mldsa` and `crypto/x509` |
 | Recovery signatures: recovery set-asides | SLH-DSA-SHA2-128s, randomized | FIPS 205 | Private key: PKCS#8 PEM, RFC 9909. Public key: SPKI, RFC 9909 | `github.com/cloudflare/circl` `sign/slhdsa`; PKCS#8 and SPKI encoded by writ with Go's `encoding/asn1` |
-| Domain separation | The FIPS 204 and FIPS 205 context string | FIPS 204, FIPS 205 | `writ-act@v1` for acts, pins and own set-asides; `writ-recover@v1` for recovery set-asides | as above |
+| Domain separation | The FIPS 204 and FIPS 205 context string | FIPS 204, FIPS 205 | `writ-act@v1` for acts, pins, ledger records and own set-asides; `writ-recover@v1` for recovery set-asides | as above |
 | Key fingerprint | SHA-256 over the key's SPKI DER | FIPS 180-4 | `sha256:<64 hex>`, in every record's signature envelope and in `writ keygen`'s output | Go `crypto/sha256` |
 | Record ids and paths; binding hashes; a set-aside's target; a tool act's report digest | SHA-256 | FIPS 180-4 | `sha256:<64 hex>`; a record's path is its id | Go `crypto/sha256` |
 | A retired key's record set | SHA-256 content addresses: the records' paths | FIPS 180-4 | A text file beside the signer list | none: it is a list of paths |

@@ -14,10 +14,16 @@ import (
 	"unicode/utf8"
 )
 
-// AsideVersion is the set-aside record format version. Version 2 is signed in
-// writ's own envelope (see [Sig]); version 1, signed with an SSH signature, is
-// not read.
-const AsideVersion = 2
+// AsideVersion is the set-aside record format version this writ writes.
+// Version 3 names the ledger it was recorded on, as an act does; version 2,
+// which writ 0.2.0 wrote, names none and counts only where the ledger's record
+// seals it. Both are signed in writ's own envelope (see [Sig]); version 1,
+// signed with an SSH signature, is not read.
+const AsideVersion = 3
+
+// AsideUnboundVersion is the set-aside version from before records named
+// their ledger.
+const AsideUnboundVersion = 2
 
 // RecoverNamespace is the signature namespace a recovery set-aside is signed
 // under. Only a key whose signer-list line names it explicitly in
@@ -42,7 +48,10 @@ const (
 // path and the SHA-256 of its bytes, so it covers exactly those bytes whether
 // or not they parse, and a later rewrite of the path is not covered.
 type Aside struct {
-	V         int
+	V int
+	// Ledger is the id of the ledger the set-aside was recorded on; one of
+	// AsideUnboundVersion has none.
+	Ledger    string
 	Authority string
 	// Target is the path of the file set aside, and TargetSHA256 the SHA-256
 	// of its bytes, as sha256:<64 hex>.
@@ -72,6 +81,9 @@ type AsideRecord struct {
 // IsTool reports a tool's set-aside of its own grant.
 func (a Aside) IsTool() bool { return a.Tool != "" }
 
+// Bound reports a set-aside that names its ledger.
+func (a Aside) Bound() bool { return a.V >= AsideVersion }
+
 // Who names who made the set-aside: the person, or the tool.
 func (a Aside) Who() string {
 	if a.IsTool() {
@@ -95,6 +107,9 @@ func (a Aside) fields() []field {
 	}
 	if !a.IsTool() {
 		out = append(out, field{key: "by", str: a.By})
+	}
+	if a.Bound() {
+		out = append(out, field{key: "ledger", str: a.Ledger})
 	}
 	out = append(out, field{key: "recorded_by", str: a.RecordedBy})
 	if a.IsTool() {
@@ -142,8 +157,8 @@ func (a Aside) Path() string { return "asides/" + a.At[:4] + "/" + a.ID() + ".js
 
 // Validate reports the first way a set-aside is not well formed.
 func (a Aside) Validate() error {
-	if a.V != AsideVersion {
-		return fmt.Errorf("v is %d, and this writ reads set-aside version %d", a.V, AsideVersion)
+	if err := validBinding("set-aside", a.V, AsideVersion, AsideUnboundVersion, a.Ledger); err != nil {
+		return err
 	}
 	switch a.Authority {
 	case Own:
@@ -259,6 +274,17 @@ func ParseAside(path string, data []byte) (AsideRecord, error) {
 		strs["by"], strs["words"] = &a.By, &a.Words
 		want = append(want, "by", "words")
 	}
+	if vRaw, ok := raw["v"]; ok {
+		n, err := strconv.Atoi(string(vRaw))
+		if err != nil {
+			return AsideRecord{}, fmt.Errorf("v is not an integer")
+		}
+		a.V = n
+	}
+	if a.Bound() {
+		strs["ledger"] = &a.Ledger
+		want = append(want, "ledger")
+	}
 	if err := exactKeys("the set-aside", raw, want); err != nil {
 		return AsideRecord{}, err
 	}
@@ -267,11 +293,6 @@ func ParseAside(path string, data []byte) (AsideRecord, error) {
 			return AsideRecord{}, fmt.Errorf("%s is not a string", k)
 		}
 	}
-	n, err := strconv.Atoi(string(raw["v"]))
-	if err != nil {
-		return AsideRecord{}, fmt.Errorf("v is not an integer")
-	}
-	a.V = n
 	if err := a.Validate(); err != nil {
 		return AsideRecord{}, err
 	}
@@ -304,6 +325,10 @@ func Describe(path string, data []byte) (what, entry string) {
 	}
 	if s, err := ParseAside(path, data); err == nil {
 		return fmt.Sprintf("a set-aside of %s, by %s, recorded by %s", s.Aside.Target, s.Aside.Who(), s.Aside.RecordedBy), ""
+	}
+	if l, err := ParseLedger(path, data); err == nil {
+		return fmt.Sprintf("the ledger record of ledger %s, sealing %d record%s, recorded by %s",
+			l.Ledger.ID[:12], len(l.Ledger.Sealed), map[bool]string{true: "", false: "s"}[len(l.Ledger.Sealed) == 1], l.Ledger.RecordedBy), ""
 	}
 	var loose struct {
 		Act map[string]any `json:"act"`

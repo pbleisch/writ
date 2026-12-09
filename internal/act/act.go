@@ -23,13 +23,19 @@ import (
 	"github.com/pbleisch/writ/internal/ids"
 )
 
-// Version is the record format version this writ writes and reads, the act's
-// "v". Version 3 is signed in writ's own envelope (see [Sig]); versions 1
-// and 2, signed with SSH signatures, are not read.
+// Version is the record format version this writ writes, the act's "v".
+// Version 4 names the ledger it was recorded on, so it counts on no other.
+// Version 3, which writ 0.2.0 wrote, names none: it is read, and counts only
+// where the ledger's record seals it (see [Ledger]). Both are signed in
+// writ's own envelope (see [Sig]); versions 1 and 2, signed with SSH
+// signatures, are not read.
 //
 // An act is a person's act (by, words) or a tool's act (tool, result,
 // report); its keys tell which.
-const Version = 3
+const Version = 4
+
+// UnboundVersion is the act version from before records named their ledger.
+const UnboundVersion = 3
 
 // Namespace is the signature namespace every act is signed under: the FIPS
 // 204 or FIPS 205 context string, so an act's signature can never stand for
@@ -72,8 +78,11 @@ const TimeFormat = "2006-01-02T15:04:05Z"
 
 // Act is one act, as signed.
 type Act struct {
-	V    int
-	Kind string
+	V int
+	// Ledger is the id of the ledger the act was recorded on, the one its
+	// ledger record names. An act of UnboundVersion has none.
+	Ledger string
+	Kind   string
 	// Verb is the command the person used: approve, ratify or release.
 	Verb string
 	// Entry is the entry's id, "kind:slug" (see package ids).
@@ -107,6 +116,10 @@ type Act struct {
 // report, and no person and no words.
 func (a Act) IsTool() bool { return a.Tool != "" }
 
+// Bound reports an act that names its ledger: one of this writ's version,
+// not one writ 0.2.0 wrote.
+func (a Act) Bound() bool { return a.V >= Version }
+
 // Who names who made the act: the person, or the tool.
 func (a Act) Who() string {
 	if a.IsTool() {
@@ -123,12 +136,15 @@ func (a Act) BinderOf() string {
 	return a.Binder
 }
 
-// field is one key of the canonical form.
+// field is one key of the canonical form: a string, an integer, or a list of
+// strings.
 type field struct {
-	key string
-	str string
-	num int
-	isN bool
+	key  string
+	str  string
+	num  int
+	isN  bool
+	list []string
+	isL  bool
 }
 
 // fields returns the act's keys in canonical (sorted) order. A retire omits
@@ -152,8 +168,11 @@ func (a Act) fields() []field {
 	if grant {
 		out = append(out, field{key: "hash", str: a.Hash})
 	}
+	out = append(out, field{key: "kind", str: a.Kind})
+	if a.Bound() {
+		out = append(out, field{key: "ledger", str: a.Ledger})
+	}
 	return append(out,
-		field{key: "kind", str: a.Kind},
 		field{key: "recorded_by", str: a.RecordedBy},
 		field{key: "source", str: a.Source},
 		field{key: "v", num: a.V, isN: true},
@@ -176,8 +195,11 @@ func (a Act) toolFields() []field {
 	if a.Kind != Retire {
 		out = append(out, field{key: "hash", str: a.Hash})
 	}
+	out = append(out, field{key: "kind", str: a.Kind})
+	if a.Bound() {
+		out = append(out, field{key: "ledger", str: a.Ledger})
+	}
 	return append(out,
-		field{key: "kind", str: a.Kind},
 		field{key: "recorded_by", str: a.RecordedBy},
 		field{key: "report", str: a.Report},
 		field{key: "result", str: a.Result},
@@ -205,11 +227,41 @@ func (a Act) Canonical() []byte {
 }
 
 func (f field) write(b *strings.Builder) {
-	if f.isN {
+	switch {
+	case f.isN:
 		fmt.Fprintf(b, "%d", f.num)
+	case f.isL:
+		b.WriteByte('[')
+		for i, s := range f.list {
+			if i > 0 {
+				b.WriteByte(',')
+			}
+			writeString(b, s)
+		}
+		b.WriteByte(']')
+	default:
+		writeString(b, f.str)
+	}
+}
+
+// writeIndented writes a field's value as a file holds it: a list one string
+// to a line, under the field's own indent, and anything else as in the
+// canonical form.
+func (f field) writeIndented(b *strings.Builder, indent string) {
+	if !f.isL || len(f.list) == 0 {
+		f.write(b)
 		return
 	}
-	writeString(b, f.str)
+	b.WriteString("[\n")
+	for i, s := range f.list {
+		b.WriteString(indent + "  ")
+		writeString(b, s)
+		if i < len(f.list)-1 {
+			b.WriteByte(',')
+		}
+		b.WriteByte('\n')
+	}
+	b.WriteString(indent + "]")
 }
 
 // ID is the SHA-256 of the canonical bytes, lowercase hex.
@@ -232,12 +284,13 @@ func (a Act) Time() time.Time {
 var (
 	hexHash   = regexp.MustCompile(`^sha256:[0-9a-f]{64}$`)
 	hexCommit = regexp.MustCompile(`^([0-9a-f]{40}|[0-9a-f]{64})$`)
+	hexID     = regexp.MustCompile(`^[0-9a-f]{64}$`)
 )
 
 // Validate reports the first way an act is not well formed.
 func (a Act) Validate() error {
-	if a.V != Version {
-		return fmt.Errorf("v is %d, and this writ reads act version %d", a.V, Version)
+	if err := validBinding("act", a.V, Version, UnboundVersion, a.Ledger); err != nil {
+		return err
 	}
 	if err := a.validVerb(); err != nil {
 		return err
@@ -313,6 +366,21 @@ func (a Act) validTool() error {
 	}
 	if !hexHash.MatchString(a.Report) {
 		return fmt.Errorf("report %q is not sha256:<64 hex>", a.Report)
+	}
+	return nil
+}
+
+// validBinding checks a record's version and the ledger it names: a record of
+// the current version names one, by its 64 hex id, and one of the unbound
+// version, from before records named their ledger, names none.
+func validBinding(what string, v, current, unbound int, ledger string) error {
+	switch {
+	case v != current && v != unbound:
+		return fmt.Errorf("v is %d, and this writ reads %s versions %d and %d", v, what, unbound, current)
+	case v == current && !hexID.MatchString(ledger):
+		return fmt.Errorf("ledger %q is not a ledger id, 64 lowercase hex", ledger)
+	case v == unbound && ledger != "":
+		return fmt.Errorf("a %s of version %d names no ledger", what, unbound)
 	}
 	return nil
 }
