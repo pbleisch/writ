@@ -159,7 +159,8 @@ Each signer records acts from a writer clone `writ init` makes for it, in a
 directory only that writer can reach and never in a repository a task agent
 works in, and pushes each act as it records it. Most ledgers have one: the
 agent that records a person's acts. The forge should protect the branch: a
-push allowlist of the writers' deploy keys only, force push off.
+push allowlist of the writers' deploy keys only, force push off (see
+"Protecting the ledger").
 
 ## Keys
 
@@ -480,6 +481,257 @@ Where the witness is kept decides what it is worth:
 - Seed it again only deliberately, from a writer clone's tip or a tip that
   holds every file of the old witness. Removing the witness and seeding it from
   a rewound tip accepts the rewind.
+
+A gate's workflow that keeps these rules is in "Protecting the ledger".
+
+## Protecting the ledger
+
+The fence is the forge's. Two rules hold it: only the writers push the `writ`
+branch, and nothing merges into the main branch without the gate's check.
+The examples name the main branch `main`, keep the signer list at
+`gate/signers` on it, and keep the witness in a separate state repository;
+change the names to yours.
+
+### GitHub
+
+GitHub's rulesets do it, and they need a public repository or a paid plan
+(GitHub Pro, Team or Enterprise for a private one). Two rulesets, one for each
+branch.
+
+The `writ` branch: creation, update, deletion and force push restricted, with
+deploy keys as the only bypass.
+
+```json
+{
+  "name": "writ ledger: writers only",
+  "target": "branch",
+  "enforcement": "active",
+  "conditions": {"ref_name": {"include": ["refs/heads/writ"], "exclude": []}},
+  "rules": [
+    {"type": "creation"},
+    {"type": "update", "parameters": {"update_allows_fetch_and_merge": false}},
+    {"type": "deletion"},
+    {"type": "non_fast_forward"}
+  ],
+  "bypass_actors": [{"actor_id": null, "actor_type": "DeployKey", "bypass_mode": "always"}]
+}
+```
+
+The bypass lets every deploy key of the repository through, not only the
+writers'. So the writers' keys must be the repository's only deploy keys with
+write access: make any other read-only or remove it, and put a key a gate or
+tool needs for something else on another repository. Add no other bypass, an
+admin's or a role's included: whoever can bypass can rewind the ledger.
+
+The main branch: pull request required, no deletion or force push, and the
+gate's check required.
+
+```json
+{
+  "name": "main: merge through the writ gate",
+  "target": "branch",
+  "enforcement": "active",
+  "conditions": {"ref_name": {"include": ["refs/heads/main"], "exclude": []}},
+  "rules": [
+    {"type": "deletion"},
+    {"type": "non_fast_forward"},
+    {"type": "pull_request", "parameters": {
+      "required_approving_review_count": 1,
+      "dismiss_stale_reviews_on_push": false,
+      "require_code_owner_review": true,
+      "require_last_push_approval": false,
+      "required_review_thread_resolution": false
+    }},
+    {"type": "required_status_checks", "parameters": {
+      "strict_required_status_checks_policy": true,
+      "do_not_enforce_on_create": false,
+      "required_status_checks": [{"context": "writ check", "integration_id": 15368}]
+    }}
+  ],
+  "bypass_actors": []
+}
+```
+
+`writ check` is the job name in the workflow below, and 15368 is the GitHub
+Actions app, so only a run of that workflow can pass the check. The strict
+policy makes a pull request be up to date with `main` before it merges, so
+the commit the gate checked is the one that lands. Code owner review, with a
+`CODEOWNERS` line that names the signer list's owner for `gate/signers`, keeps
+a pull request from changing whose acts count without that owner's approval.
+
+Apply each with the REST API, from an admin's `gh` login:
+
+```sh
+gh api --method POST repos/<owner>/<repo>/rulesets --input writ-ruleset.json
+gh api --method POST repos/<owner>/<repo>/rulesets --input main-ruleset.json
+gh api repos/<owner>/<repo>/rulesets                  # each ruleset's id
+gh api --method PUT repos/<owner>/<repo>/rulesets/<id> --input main-ruleset.json
+```
+
+`PUT` updates a ruleset in place. Or make them in the web UI, under
+Settings, Rules, Rulesets, New branch ruleset, with the same rules and bypass
+list.
+
+### The gate's workflow
+
+The gate as one workflow: a job on every pull request into `main` that reads
+the witness and checks, and a job on each push to `main`, after a merge, that
+updates the witness. The witness is the file `witness` in a state repository,
+`vars.WITNESS_REPO` (`<owner>/<name>`), seeded once as "In CI" shows and
+committed there. That is this gate's choice; any store works whose write
+credential a pull request's run cannot get. Here, the state repository has two
+deploy keys of its own: a read-only one, in the repository secret
+`WITNESS_READ_KEY`, and a write one, in the secret `WITNESS_WRITE_KEY` of an
+environment `writ-witness` whose deployment branches are `main` alone. A job a
+pull request triggers, even one it edits to name that environment, runs on
+another ref and never gets the write key. Neither key goes on the corpus
+repository: there it could push the ledger.
+
+```yaml
+# .github/workflows/writ-gate.yml
+name: writ gate
+
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    working-directory: corpus
+
+jobs:
+  check:
+    name: writ check
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    env:
+      HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+      BASE_SHA: ${{ github.event.pull_request.base.sha }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          path: corpus
+      - uses: actions/checkout@v7
+        with:
+          repository: ${{ vars.WITNESS_REPO }}
+          ssh-key: ${{ secrets.WITNESS_READ_KEY }}
+          persist-credentials: false
+          path: state
+      - uses: actions/setup-go@v7
+        with:
+          go-version: '1.27'
+      - run: go install github.com/pbleisch/writ/cmd/writ@v0.3.0
+
+      # The signer list comes from main, never from the pull request.
+      - run: |
+          git fetch --no-tags --depth 1 origin refs/heads/writ:refs/heads/writ "$BASE_SHA"
+          git show "$BASE_SHA:gate/signers" > "$RUNNER_TEMP/signers"
+
+      # Reads the witness, never writes it. This gate requires a grant on
+      # every entry the binder binds at the pull request's head.
+      - run: |
+          writ verify --signers "$RUNNER_TEMP/signers" --witness ../state/witness
+          entries=$(writ binder corpus list "$(git rev-parse --absolute-git-dir)" "$HEAD_SHA" |
+            jq -r 'select(.hash) | .id')
+          [ -n "$entries" ] || { echo "no entry binds at $HEAD_SHA"; exit 0; }
+          # shellcheck disable=SC2086 # one argument per entry
+          writ check $entries --at "$HEAD_SHA" --signers "$RUNNER_TEMP/signers" \
+            --witness ../state/witness
+
+  witness:
+    name: writ witness
+    if: github.event_name == 'push'
+    runs-on: ubuntu-latest
+    environment: writ-witness
+    concurrency: writ-witness
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          path: corpus
+      - uses: actions/checkout@v7
+        with:
+          repository: ${{ vars.WITNESS_REPO }}
+          ssh-key: ${{ secrets.WITNESS_WRITE_KEY }}
+          path: state
+      - uses: actions/setup-go@v7
+        with:
+          go-version: '1.27'
+      - run: go install github.com/pbleisch/writ/cmd/writ@v0.3.0
+
+      # Writes the witness only when the ledger verifies against it.
+      - run: |
+          git fetch --no-tags --depth 1 origin refs/heads/writ:refs/heads/writ
+          writ verify --signers gate/signers --witness ../state/witness --update-witness
+          tip=$(git rev-parse --short writ)
+          cd ../state
+          git add witness
+          git diff --cached --quiet && exit 0
+          git -c user.name="writ gate" -c user.email="writ-gate@example.invalid" \
+            commit -q -m "witness at $tip"
+          git push -q
+```
+
+The check job's exit is `check`'s: 0 passes, 10 fails, anything else gives no
+result and fails too. It lists entries with the built-in `corpus@1`, so it
+fits a ledger that pins it; a gate that requires named entries passes them to
+`writ check` instead. With the state repository private, a pull request from
+a fork, which gets no secrets, cannot read the witness and fails, so the gate
+never passes what it could not check. The `witness` job fails, and leaves the
+witness as it was, when the ledger no longer holds what the witness lists:
+that is a rewind to look into before anything else (see "Restoring a
+ledger").
+
+### Gitea and Forgejo
+
+A branch protection rule on each branch, in the repository's Settings,
+Branches, or with the API:
+`POST /api/v1/repos/<owner>/<repo>/branch_protections` with the JSON below.
+
+The `writ` branch: push restricted to an allowlist that names no user or team
+and lets deploy keys with write access push.
+
+```json
+{
+  "rule_name": "writ",
+  "enable_push": true,
+  "enable_push_whitelist": true,
+  "push_whitelist_usernames": [],
+  "push_whitelist_teams": [],
+  "push_whitelist_deploy_keys": true
+}
+```
+
+Like GitHub's bypass, the deploy key option lets every deploy key with write
+access through, so the writers' keys must be the repository's only deploy
+keys with write access.
+Forgejo refuses a force push and a deletion on any protected branch. Gitea
+does too unless the rule turns them on: leave `enable_force_push` and
+`enable_deletion` off.
+
+The main branch: no direct push, and the gate's check required.
+
+```json
+{
+  "rule_name": "main",
+  "enable_push": false,
+  "enable_status_check": true,
+  "status_check_contexts": ["writ gate / writ check (pull_request)"],
+  "block_on_outdated_branch": true
+}
+```
+
+The context is the check's name as the forge shows it on a pull request. Add
+`"block_admin_merge_override": true` on Gitea, or `"apply_to_admins": true` on
+Forgejo, so an admin cannot merge past the check. The workflow above adapts to
+their Actions, which have no environments: keep the witness's write key where
+no pull request's run can reach it, for example by updating the witness from a
+host only the gate's owner runs.
 
 ## Binders
 
